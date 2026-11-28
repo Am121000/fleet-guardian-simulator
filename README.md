@@ -16,6 +16,15 @@ simulator --OUTPUT=kafka-> Condense topic (key = asset_id/event_id) (deployed)
 simulator --OUTPUT=stdout-> terminal                                (debug)
 ```
 
+## How realistic is the data?
+Vehicles drive in real time on real roads, so the reported speed matches the distance covered. Normal drivers cruise at
+72 to 92% of each road's limit and have rare, brief lapses (about one speeding episode per vehicle per hour, one hard stop
+per hour). Three vehicles have one scripted lapse (speeding, overheating, hard braking) two to seven minutes after start.
+Four vehicles carry maintenance faults: a slow puncture, a failing charging system, a failing cooling system and recurring
+short overheating. **Those faults are accelerated** (real ones develop over days) so a demo shows them within minutes.
+Vehicles already around a live city event start near its venue; the traffic slowdown there is a fixed 45% of cruise speed.
+All of it is simulated.
+
 ## Run locally
 
 ```bash
@@ -38,7 +47,7 @@ retries on every tick.
 | `SIM_VEHICLES` | `12` | 1 to 10000 |
 | `SIM_INTERVAL_MS` | `1000` | at least 200 |
 | `SIM_SEED` | `7` | same seed, same fleet and same event dispatch |
-| `SIM_SCALE` | `3.0` | movement multiplier: vehicles cover this much more road than real time (as in the monolith) |
+| `SIM_SCALE` | `1.0` | movement multiplier. 1 = real time: the distance covered matches the reported speed. Higher values make vehicles cover more road per tick and break that consistency |
 | `SIM_EVENTS` | `true` | publish city events and let them affect the fleet |
 | `SIM_EVENT_SHARE` | `0.25` | share of vehicles routed to an active event's venue |
 | `KAFKA_BOOTSTRAP` | | `host:port` from the Condense Monitoring page (required for `kafka`) |

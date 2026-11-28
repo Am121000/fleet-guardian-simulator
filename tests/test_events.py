@@ -46,27 +46,37 @@ def test_congestion_slows_vehicles_near_an_active_event(net):
     assert near.slow == 1.0                                  # no active events: congestion clears
 
 
-def test_share_of_vehicles_routed_to_venue_deterministically(net):
+def test_share_of_vehicles_sent_to_venue_deterministically(net):
     def dispatched(seed):
         f = Fleet(40, seed, net, EventSchedule(T0), event_share=0.25)
         f.apply_events(T0)
-        return sorted(v.idx for v in f.vehicles if v.heading_to == "evt-ipl-chinnaswamy")
+        return sorted(v.idx for v in f.vehicles if v.dispatched_to == "evt-ipl-chinnaswamy")
     a, b = dispatched(7), dispatched(7)
     assert a == b and len(a) == round(0.25 * (40 - len(NO_DISPATCH)))
     assert not set(a) & set(NO_DISPATCH)
     assert dispatched(8) != a
-    assert Fleet(12, 7, net, EventSchedule(T0), event_share=0.0).vehicles[3].heading_to is None
+    assert Fleet(12, 7, net, EventSchedule(T0), event_share=0.0).vehicles[3].dispatched_to is None
+
+
+def test_vehicles_are_already_around_an_event_that_is_live_at_start(net):
+    f = Fleet(12, 7, net, EventSchedule(T0), event_share=1.0)
+    f.apply_events(T0)
+    chosen = [v for v in f.vehicles if v.dispatched_to == "evt-ipl-chinnaswamy"]
+    assert chosen and all(meters_between(*v.last_ll, 12.9788, 77.5996) < 1200 for v in chosen)
 
 
 def test_dispatched_vehicles_reach_the_venue_then_roam(net):
-    f = Fleet(12, 7, net, EventSchedule(T0), event_share=1.0, scale=6.0)
-    f.apply_events(T0)
-    chosen = [v for v in f.vehicles if v.heading_to]
+    sch = EventSchedule(T0)
+    f = Fleet(12, 7, net, sch, event_share=1.0, scale=6.0)
+    f.apply_events(T0)                                       # the IPL match is already live: vehicles start near it
+    later = T0 + 11 * 60                                     # the Palace Grounds concert has started by now
+    f.apply_events(later)
+    chosen = [v for v in f.vehicles if v.heading_to == "evt-concert-palace"]
     assert chosen
     best = 1e9
-    for t in range(900):
-        f.tick(T0 + t, 1.0)
+    for t in range(1500):
+        f.tick(later + t, 1.0)
         for v in chosen:
-            best = min(best, meters_between(*v.last_ll, 12.9788, 77.5996))
+            best = min(best, meters_between(*v.last_ll, 13.0058, 77.5800))
     assert best < 300
     assert any(v.heading_to is None for v in chosen)         # at least one arrived and went back to roaming

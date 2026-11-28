@@ -9,7 +9,7 @@ KAFKA = {"OUTPUT": "kafka", "KAFKA_BOOTSTRAP": "10.0.0.1:9093", "KAFKA_TOPIC": "
 def test_defaults():
     c = load_config({})
     assert (c.output, c.backend_url, c.vehicles, c.interval_ms, c.seed, c.scale, c.events) == \
-        ("http", "http://localhost:8080", 12, 1000, 7, 3.0, True)
+        ("http", "http://localhost:8080", 12, 1000, 7, 1.0, True)
     assert c.kafka["protocol"] == "SASL_PLAINTEXT" and c.kafka["mechanism"] == "SCRAM-SHA-512"
 
 

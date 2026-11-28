@@ -45,7 +45,7 @@ class Config:
     vehicles: int = 12
     interval_ms: int = 1000
     seed: int = 7
-    scale: float = 3.0
+    scale: float = 1.0
     events: bool = True
     event_share: float = 0.25
     kafka: Dict[str, str] = field(default_factory=dict)
@@ -76,7 +76,7 @@ def load_config(env: Mapping[str, str] = None) -> Config:
     interval_ms = _num(env, "SIM_INTERVAL_MS", 1000, int)
     if interval_ms < MIN_INTERVAL_MS:
         raise ConfigError("SIM_INTERVAL_MS must be at least %d, got %d" % (MIN_INTERVAL_MS, interval_ms))
-    scale = _num(env, "SIM_SCALE", 3.0, float)
+    scale = _num(env, "SIM_SCALE", 1.0, float)
     if not (0.1 <= scale <= 20):
         raise ConfigError("SIM_SCALE must be between 0.1 and 20, got %g" % scale)
     share = _num(env, "SIM_EVENT_SHARE", 0.25, float)
