@@ -6,7 +6,7 @@ Bengaluru and sends it either to **Kafka** (on Condense) or over **HTTP** (local
 * **Vehicle telemetry** (`event_type: fleet_telemetry`): passenger cars drive on real Bengaluru roads (OpenStreetMap),
   follow road geometry, slow for turns and junctions, and cruise below each road's speed limit unless scripted to
   misbehave. The keys match the Condense Data Simulator sample (`asset_id`, `speed_kmh`, `engine_temp_c`,
-  `gps.latitude`, ...), plus `fuel_type`, `cab_state`, `platform`, `trip_id` and `loaded`.
+  `gps.latitude`, ...), plus `fuel_type`, `body_type`, `cab_state`, `platform`, `trip_id` and `loaded`.
 * **Ride-hailing trips** (`event_type: cab_trip`): every cab takes trips from Uber, Ola, Rapido and Namma Yatri with
   fares, empty kilometres, rider ratings, cancellations and energy use. A week of history is sent first (backfill).
 * **City events** (`event_type: city_event`): stadium matches, concerts, an expo and tech-park shift changes.
@@ -24,16 +24,34 @@ simulator --OUTPUT=stdout-> terminal                                (debug)
 
 ## The fleet
 
-| Vehicle | Model | Fuel | Consumption used for `energy_used` |
-|---|---|---|---|
-| `VH-1001`, `VH-1006`, `VH-1011` | Maruti Dzire | CNG | 24 km/kg |
-| `VH-1002`, `VH-1007`, `VH-1012` | Toyota Etios | petrol | 14 km/l |
-| `VH-1003`, `VH-1008` | Hyundai Aura | CNG | 24 km/kg |
-| `VH-1004`, `VH-1009` | Toyota Innova Crysta | diesel | 10.5 km/l |
-| `VH-1005`, `VH-1010` | Tata Tigor EV | EV | 0.13 kWh/km |
+Eight car models in three body types and four fuel types, cycled by vehicle index (`idx % 8`). The default fleet is 16 cabs
+(`SIM_VEHICLES`), so every model appears twice.
 
-(Models cycle by vehicle index: index 0 Dzire, 1 Etios, 2 Aura, 3 Innova Crysta, 4 Tigor EV, then repeat. `asset_type` is
-`passenger_car`.)
+| Model | `body_type` | Fuel | Consumption used for `energy_used` | Fare class | Cabs (first 16) |
+|---|---|---|---|---|---|
+| Maruti WagonR | hatchback | CNG | 26 km/kg | 0.92 | `VH-1006`, `VH-1014` |
+| Maruti Swift | hatchback | petrol | 16 km/l | 0.92 | `VH-1007`, `VH-1015` |
+| Maruti Dzire | sedan | CNG | 24 km/kg | 1.00 | `VH-1001`, `VH-1009` |
+| Toyota Etios | sedan | petrol | 14 km/l | 1.00 | `VH-1002`, `VH-1010` |
+| Hyundai Aura | sedan | CNG | 24 km/kg | 1.00 | `VH-1003`, `VH-1011` |
+| Tata Tigor EV | sedan | EV | 0.13 kWh/km | 1.00 | `VH-1005`, `VH-1013` |
+| Maruti Ertiga | suv (MPV) | CNG | 20 km/kg | 1.20 | `VH-1008`, `VH-1016` |
+| Toyota Innova Crysta | suv (MPV) | diesel | 10.5 km/l | 1.45 | `VH-1004`, `VH-1012` |
+
+`body_type` is exactly one of `hatchback`, `sedan` or `suv` (MPVs count as `suv`). `asset_type` is `passenger_car`.
+
+**Class economics (illustrative, not measured).** The platforms charge for the category of car, riders ask for different
+categories at different rates, and bigger cars get longer trips. The multipliers are applied like this:
+
+| Body type | Fare class (model) | Ride requests while idle | Typical trip length |
+|---|---|---|---|
+| hatchback | 0.92 | x1.05 | x0.90 |
+| sedan | 1.00 | x1.00 | x1.00 |
+| suv | Ertiga 1.20, Innova Crysta 1.45 | x0.80 | x1.25 (trips are still capped at 14 km) |
+
+They are made-up numbers meant to give a fleet owner a plausible comparison across body types and fuels, not real
+platform pricing or demand. Which model earns more depends on the mix of fare, trips and fuel cost, so the comparison is
+not decided in advance.
 
 ### Scripted cabs (so every demo has signal)
 
@@ -44,9 +62,9 @@ simulator --OUTPUT=stdout-> terminal                                (debug)
 | `VH-1003` | hard braking, then speeding; rates lower (about 4.4) |
 | `VH-1004`, `VH-1005` | start with low fuel (diesel tank 15%, EV charge 21%) |
 | `VH-1006` | leaves the 7 km operating area once and comes back; cancels more rides as a driver |
-| `VH-1007` | front tyre slow puncture, 0.006 psi per tick, floor 20 psi; uses up to +10% more energy per km |
+| `VH-1007` (Maruti Swift) | front tyre slow puncture, 0.006 psi per tick, floor 20 psi; uses up to +10% more energy per km |
 | `VH-1008` | battery drifts down 0.0005 V per tick, 13.9 V toward 11.6 V, then flat |
-| `VH-1009` | failing cooling system: engine baseline +0.008 C per tick while moving, up to 106 C; up to +5% energy per km |
+| `VH-1009` (Maruti Dzire) | failing cooling system: engine baseline +0.008 C per tick while moving, up to 106 C; up to +5% energy per km |
 | `VH-1010` | recurring short overheating episodes |
 | others | healthy drivers with rare, brief lapses |
 
@@ -72,6 +90,7 @@ heading to an event do not take requests until they get there.
 | `trip_id` | the current trip while `on_trip`, else `null` |
 | `loaded` | `true` only while the passenger is on board (after boarding, until the drop) |
 | `fuel_type` | `cng`, `petrol`, `diesel` or `ev` |
+| `body_type` | `hatchback`, `sedan` or `suv` |
 
 ### Trip messages (`event_type: "cab_trip"`, Kafka key = `asset_id`, `schema_version "1.0"`)
 
@@ -87,6 +106,7 @@ heading to an event do not take requests until they get there.
 | `empty_km` | | yes | yes |
 | `fare_gross` (INR, includes surge), `tip`, `payment_mode` (`upi`/`cash`/`card`), `rider_rating` (1-5) | | yes | |
 | `fuel_type`, `energy_used`, `energy_unit` (`l` petrol and diesel, `kg` CNG, `kWh` EV) | | yes | |
+| `body_type` (`hatchback`/`sedan`/`suv`) | yes | yes | yes |
 | `cancel_by` (`rider`/`driver`) | | | yes |
 | `timestamp` | started_at | ended_at | cancelled_at |
 | `backfill` (history, see below) | | yes | yes |
@@ -95,15 +115,15 @@ heading to an event do not take requests until they get there.
   waiting) plus the drive to this pickup. `pickup_km` is only the last part. `energy_used` covers `empty_km + distance_km`.
 * `zone` is the nearest of 12 Bengaluru area centres (Koramangala, Indiranagar, MG Road, Whitefield, Rajajinagar, Jayanagar,
   Hebbal, Shivajinagar, Malleshwaram, Richmond Town, Banashankari, Marathahalli).
-* Fare = (55 + 13.5 x km + 1.6 x minutes) x platform multiplier x surge, minimum 120 INR. Tips on about 8% of non-cash
+* Fare = (55 + 13.5 x km + 1.6 x minutes) x fare class of the model x platform multiplier x surge, minimum 120 INR. Tips on about 8% of non-cash
   trips (10 to 50 INR).
 
 Examples (live, generated by this simulator):
 
 ```json
-{"schema_version":"1.0","event_type":"cab_trip","status":"started","trip_id":"T-VH1006-1800000020-1","asset_id":"VH-1006","platform":"rapido","requested_at":"2027-01-15T08:00:20.000Z","started_at":"2027-01-15T08:02:51.000Z","pickup":{"lat":12.96361,"lon":77.58496,"zone":"Richmond Town"},"drop":{"lat":12.97031,"lon":77.53744,"zone":"Rajajinagar"},"est_distance_km":6.74,"surge_multiplier":1.0,"timestamp":"2027-01-15T08:02:51.000Z"}
-{"schema_version":"1.0","event_type":"cab_trip","status":"completed","trip_id":"T-VH1006-1800000020-1","asset_id":"VH-1006","platform":"rapido","requested_at":"2027-01-15T08:00:20.000Z","started_at":"2027-01-15T08:02:51.000Z","ended_at":"2027-01-15T08:14:43.000Z","pickup":{"lat":12.96361,"lon":77.58496,"zone":"Richmond Town"},"drop":{"lat":12.97031,"lon":77.53744,"zone":"Rajajinagar"},"distance_km":6.4,"empty_km":1.408,"pickup_km":1.166,"duration_min":11.9,"fare_gross":137.98,"surge_multiplier":1.0,"tip":0,"payment_mode":"upi","rider_rating":5,"fuel_type":"cng","energy_used":0.324,"energy_unit":"kg","timestamp":"2027-01-15T08:14:43.000Z","backfill":false}
-{"schema_version":"1.0","event_type":"cab_trip","status":"cancelled","trip_id":"T-VH1008-1800003431-3","asset_id":"VH-1008","platform":"ola","requested_at":"2027-01-15T08:57:11.000Z","cancelled_at":"2027-01-15T08:58:25.000Z","cancel_by":"rider","empty_km":0.598,"pickup":{"lat":12.92766,"lon":77.55488,"zone":"Banashankari"},"timestamp":"2027-01-15T08:58:25.000Z","backfill":false}
+{"schema_version":"1.0","event_type":"cab_trip","status":"started","trip_id":"T-VH1007-1800000017-1","asset_id":"VH-1007","platform":"uber","requested_at":"2027-01-15T08:00:17.000Z","started_at":"2027-01-15T08:08:58.000Z","pickup":{"lat":12.96746,"lon":77.58915,"zone":"Richmond Town"},"drop":{"lat":13.00124,"lon":77.62848,"zone":"Indiranagar"},"est_distance_km":7.36,"surge_multiplier":1.0,"body_type":"hatchback","timestamp":"2027-01-15T08:08:58.000Z"}
+{"schema_version":"1.0","event_type":"cab_trip","status":"completed","trip_id":"T-VH1007-1800000017-1","asset_id":"VH-1007","platform":"uber","requested_at":"2027-01-15T08:00:17.000Z","started_at":"2027-01-15T08:08:58.000Z","ended_at":"2027-01-15T08:42:31.000Z","pickup":{"lat":12.96746,"lon":77.58915,"zone":"Richmond Town"},"drop":{"lat":13.00124,"lon":77.62848,"zone":"Indiranagar"},"distance_km":9.08,"empty_km":1.859,"pickup_km":1.77,"duration_min":33.5,"fare_gross":229.7,"surge_multiplier":1.0,"tip":0,"payment_mode":"card","rider_rating":3,"fuel_type":"petrol","energy_used":0.763,"energy_unit":"l","body_type":"hatchback","timestamp":"2027-01-15T08:42:31.000Z","backfill":false}
+{"schema_version":"1.0","event_type":"cab_trip","status":"cancelled","trip_id":"T-VH1015-1800000723-2","asset_id":"VH-1015","platform":"rapido","requested_at":"2027-01-15T08:12:03.000Z","cancelled_at":"2027-01-15T08:13:50.000Z","cancel_by":"rider","empty_km":0.958,"pickup":{"lat":12.92272,"lon":77.57549,"zone":"Jayanagar"},"body_type":"hatchback","timestamp":"2027-01-15T08:13:50.000Z","backfill":false}
 ```
 
 ### Platform profiles (illustrative)
@@ -159,7 +179,7 @@ retries on every tick.
 | `OUTPUT` | `http` | `http`, `kafka` or `stdout` |
 | `BACKEND_URL` | `http://localhost:8080` | backend base URL; messages are POSTed to `/api/ingest` as one JSON array per tick |
 | `INGEST_TOKEN` | empty | sent as `Authorization: Bearer <token>` (must match the backend's token) |
-| `SIM_VEHICLES` | `12` | 1 to 10000 |
+| `SIM_VEHICLES` | `16` | 1 to 10000 (16 shows every model twice) |
 | `SIM_INTERVAL_MS` | `1000` | at least 200 |
 | `SIM_SEED` | `7` | same seed, same fleet, platform mixes, history and event dispatch |
 | `SIM_SCALE` | `1.0` | movement multiplier. 1 = real time. Higher values make cabs cover more road per tick, which also shortens trip durations as measured on the real clock |
@@ -185,8 +205,8 @@ Invalid values stop the app at start with a clear message (e.g. `SIM_VEHICLES mu
 (`TCU_1001`), `make_model`, `timestamp` (ISO-8601 UTC with milliseconds, `Z`), `speed_kmh`, `heading_deg`,
 `altitude_m`, `engine_rpm`, `engine_temp_c`, `coolant_temp_c`, `throttle_position_pct`, `fuel_level_pct` (battery charge
 for the EV), `fuel_consumption_lph`, `odometer_km`, `trip_distance_km`, `ignition_on`, `battery_voltage`, `ambient_temp_c`,
-`tyre_pressure_front_psi`, `tyre_pressure_rear_psi`, `gps {latitude, longitude, accuracy_m}`, `fuel_type`, `cab_state`,
-`platform`, `trip_id`, `loaded`.
+`tyre_pressure_front_psi`, `tyre_pressure_rear_psi`, `gps {latitude, longitude, accuracy_m}`, `fuel_type`, `body_type`,
+`cab_state`, `platform`, `trip_id`, `loaded`.
 
 **City event** (Kafka key = `event_id`): `schema_version`, `event_type "city_event"`, `event_id`, `name`,
 `category` (`tech_park|stadium|concert|expo`), `venue`, `lat`, `lon`, `radius_m`, `start`, `end`,

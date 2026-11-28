@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from sim.cab import (AREAS, CAB_MODELS, IST, NodeIndex, PLATFORM_KEYS, PLATFORMS, backfill_messages, cab_platform_weights,
-                     compute_fare, platform_probs, sample_surge)
+import sim.cab
+from sim.cab import (AREAS, BODY_TYPES, CAB_MODELS, IST, NodeIndex, PLATFORM_KEYS, PLATFORMS, REQUEST_RATE_MULT, TRIP_LENGTH_MULT, backfill_messages,
+                     cab_platform_weights, class_mult, compute_fare, model_of, platform_probs, rate_mult, sample_surge)
 from sim.events import EventSchedule
 from sim.messages import key_of
 from sim.vehicles import Fleet
@@ -16,13 +17,13 @@ from conftest import T0
 NOW = 1_800_000_000.0                       # 2027-01-15 13:30 IST
 ZONES = {a[0] for a in AREAS}
 STARTED_KEYS = {"schema_version", "event_type", "status", "trip_id", "asset_id", "platform", "requested_at", "started_at",
-                "pickup", "drop", "est_distance_km", "surge_multiplier", "timestamp"}
+                "pickup", "drop", "est_distance_km", "surge_multiplier", "body_type", "timestamp"}
 COMPLETED_KEYS = {"schema_version", "event_type", "status", "trip_id", "asset_id", "platform", "requested_at", "started_at",
                   "ended_at", "pickup", "drop", "distance_km", "empty_km", "pickup_km", "duration_min", "fare_gross",
                   "surge_multiplier", "tip", "payment_mode", "rider_rating", "fuel_type", "energy_used", "energy_unit",
-                  "timestamp", "backfill"}
+                  "body_type", "timestamp", "backfill"}
 CANCELLED_KEYS = {"schema_version", "event_type", "status", "trip_id", "asset_id", "platform", "requested_at", "cancelled_at",
-                  "cancel_by", "empty_km", "pickup", "timestamp", "backfill"}
+                  "cancel_by", "empty_km", "pickup", "body_type", "timestamp", "backfill"}
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 
 
@@ -52,15 +53,27 @@ def live(net):
 
 
 # ---- models ------------------------------------------------------------------------------------------------
+def test_every_model_has_a_valid_body_fuel_and_unit():
+    assert len(CAB_MODELS) == 8 and len({m.name for m in CAB_MODELS}) == 8
+    assert {m.body for m in CAB_MODELS} == set(BODY_TYPES) == {"hatchback", "sedan", "suv"}
+    assert {m.fuel_type for m in CAB_MODELS} == {"cng", "petrol", "diesel", "ev"}
+    for m in CAB_MODELS:
+        assert m.unit == {"cng": "kg", "petrol": "l", "diesel": "l", "ev": "kWh"}[m.fuel_type] and m.per_km > 0 and 0.8 <= m.fare_mult <= 1.6
+    want = {"Maruti Dzire": ("sedan", "cng"), "Toyota Etios": ("sedan", "petrol"), "Hyundai Aura": ("sedan", "cng"),
+            "Toyota Innova Crysta": ("suv", "diesel"), "Tata Tigor EV": ("sedan", "ev"), "Maruti WagonR": ("hatchback", "cng"),
+            "Maruti Swift": ("hatchback", "petrol"), "Maruti Ertiga": ("suv", "cng")}
+    assert {m.name: (m.body, m.fuel_type) for m in CAB_MODELS} == want
+    assert [m.name for m in CAB_MODELS][:5] == ["Maruti Dzire", "Toyota Etios", "Hyundai Aura", "Toyota Innova Crysta", "Tata Tigor EV"]
+
+
 def test_cab_models_cycle_by_vehicle_index(net):
-    f = Fleet(10, 7, net)
-    got = [(v.make_model, v.fuel_type) for v in f.vehicles]
-    want = [(m.name, m.fuel_type) for m in CAB_MODELS]
-    assert want == [("Maruti Dzire", "cng"), ("Toyota Etios", "petrol"), ("Hyundai Aura", "cng"),
-                    ("Toyota Innova Crysta", "diesel"), ("Tata Tigor EV", "ev")]
-    assert got == want + want
+    f = Fleet(16, 7, net)
+    got = [(v.make_model, v.fuel_type, v.body_type) for v in f.vehicles]
+    want = [(m.name, m.fuel_type, m.body) for m in CAB_MODELS]
+    assert got == want + want and len({g[0] for g in got}) == 8 and {g[2] for g in got} == set(BODY_TYPES)
     tel = f.tick(T0, 1.0)
-    assert all(m["asset_type"] == "passenger_car" and m["fuel_type"] for m in tel)
+    assert len(tel) == 16 and all(m["asset_type"] == "passenger_car" and m["fuel_type"] and m["body_type"] in BODY_TYPES for m in tel)
+    assert [m["body_type"] for m in tel] == [g[2] for g in got]
 
 
 # ---- message shapes ----------------------------------------------------------------------------------------
@@ -84,6 +97,7 @@ def test_trip_message_schemas(live, history):
         assert set(m) == CANCELLED_KEYS
         assert m["cancel_by"] in ("rider", "driver") and m["empty_km"] >= 0 and ISO.match(m["cancelled_at"])
     for m in trips + history:
+        assert m["body_type"] in BODY_TYPES and m["body_type"] == model_of(int(m["asset_id"].split("-")[1]) - 1001).body
         assert m["event_type"] == "cab_trip" and m["platform"] in PLATFORM_KEYS and m["schema_version"] == "1.0"
         assert ISO.match(m["requested_at"]) and key_of(m) == m["asset_id"]
         for k in ("pickup", "drop"):
@@ -221,8 +235,8 @@ def test_live_energy_includes_the_fault_penalty(net):
                 base.setdefault(m["asset_id"], []).append(m["energy_used"] / (m["empty_km"] + m["distance_km"]))
     per_km = {a: statistics.mean(v) for a, v in base.items()}
     assert "VH-1007" in per_km and "VH-1002" in per_km
-    assert per_km["VH-1007"] / (1 / 14.0) > 1.05                                               # etios petrol, about +10%
-    assert 0.95 < per_km["VH-1002"] / (1 / 14.0) < 1.05
+    assert per_km["VH-1007"] / model_of(6).per_km > 1.05                                       # the Swift (tyre leak), about +10%
+    assert 0.95 < per_km["VH-1002"] / model_of(1).per_km < 1.05                                # a healthy Etios
 
 
 # ---- events ------------------------------------------------------------------------------------------------
@@ -312,3 +326,43 @@ def test_premium_class_and_visible_fuel_economy_decline():
     assert class_mult(3) == 1.45 and class_mult(0) == 1.0                              # idx 3 is the Innova Crysta
     assert compute_fare("uber", 10.0, 25.0, 1.0, 3) == round((55 + 135 + 40) * 1.45 * 1.08, 2)
     assert efficiency_penalty(6, days_ago=0.0) > 0.08 and efficiency_penalty(6, days_ago=4.0) == 0.0
+
+
+def test_class_multipliers_are_applied_per_model():
+    assert {m.name: m.fare_mult for m in CAB_MODELS} == {"Maruti WagonR": 0.92, "Maruti Swift": 0.92, "Maruti Dzire": 1.0, "Toyota Etios": 1.0,
+                                                          "Hyundai Aura": 1.0, "Tata Tigor EV": 1.0, "Maruti Ertiga": 1.20, "Toyota Innova Crysta": 1.45}
+    for idx, m in enumerate(CAB_MODELS):
+        assert class_mult(idx) == m.fare_mult and class_mult(idx + 8) == m.fare_mult
+        assert compute_fare("uber", 10.0, 25.0, 1.0, idx) == round((55 + 135 + 40) * m.fare_mult * 1.08, 2)
+    assert compute_fare("ola", 1.0, 3.0, 1.0, 0) == 120.0 and compute_fare("ola", 1.0, 3.0, 1.0, 5) == 120.0       # the minimum fare still holds
+    assert REQUEST_RATE_MULT == {"hatchback": 1.05, "sedan": 1.00, "suv": 0.80} and TRIP_LENGTH_MULT == {"hatchback": 0.90, "sedan": 1.00, "suv": 1.25}
+    assert rate_mult(5) == 1.05 and rate_mult(0) == 1.0 and rate_mult(3) == 0.80
+
+
+def test_request_rate_and_trip_length_follow_the_body_type(index, monkeypatch):
+    """Same shift for every cab, so only the body type differs: small cars get more requests and shorter trips, SUVs fewer and longer."""
+    monkeypatch.setattr(sim.cab, "SHIFT_STARTS", [9.0] * 6)
+    msgs = backfill_messages(7, 24, 14, NOW, index)
+    body = {"VH-%d" % (1001 + i): model_of(i).body for i in range(24)}
+    cabs = collections.Counter(body.values())
+    requests, kms = collections.Counter(), collections.defaultdict(list)
+    for m in msgs:
+        requests[body[m["asset_id"]]] += 1
+        if m["status"] == "completed":
+            kms[body[m["asset_id"]]].append(m["distance_km"])
+    per_cab = {b: requests[b] / cabs[b] for b in cabs}
+    assert per_cab["hatchback"] > per_cab["sedan"] > per_cab["suv"]
+    assert 0.65 < per_cab["suv"] / per_cab["sedan"] < 0.95
+    mean_km = {b: statistics.mean(v) for b, v in kms.items()}
+    assert mean_km["hatchback"] < mean_km["sedan"] < mean_km["suv"] and mean_km["suv"] / mean_km["hatchback"] > 1.15
+
+
+def test_sixteen_cab_backfill_is_deterministic_with_stable_unique_ids(index):
+    a = backfill_messages(7, 16, 7, NOW, index)
+    b = backfill_messages(7, 16, 7, NOW, index)
+    assert a == b and len({m["trip_id"] for m in a}) == len(a) and all(m["trip_id"].startswith("H-") for m in a)
+    assert {m["asset_id"] for m in a} == {"VH-%d" % (1001 + i) for i in range(16)}
+    assert {m["body_type"] for m in a} == set(BODY_TYPES)
+    later = backfill_messages(7, 16, 7, NOW + 3600, index)                                    # the same history, a replay
+    ids = {m["trip_id"] for m in a}
+    assert ids <= {m["trip_id"] for m in later}

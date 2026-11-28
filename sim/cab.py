@@ -31,25 +31,42 @@ PATH_RATIO = 1.3                       # driving distance is roughly 1.3x the st
 
 
 # ---------------------------------------------------------------------------------------------------- car models
+BODY_TYPES = ("hatchback", "sedan", "suv")        # "suv" includes MPVs such as the Ertiga and Innova
+
+
 @dataclass(frozen=True)
 class CarModel:
     name: str
+    body: str                          # hatchback | sedan | suv
     fuel_type: str                     # cng | petrol | diesel | ev
     per_km: float                      # energy per km: kg (cng), litres (petrol, diesel) or kWh (ev)
     unit: str
+    fare_mult: float                   # fare class: what the platforms charge for this category of car (illustrative)
 
 
+# Eight models, cycled by vehicle index (idx % 8). The mileage, fare class and the request and trip-length multipliers
+# below are ILLUSTRATIVE numbers for a plausible Bengaluru cab fleet, not measured data.
 CAB_MODELS = [
-    CarModel("Maruti Dzire", "cng", 1 / 24.0, "kg"),
-    CarModel("Toyota Etios", "petrol", 1 / 14.0, "l"),
-    CarModel("Hyundai Aura", "cng", 1 / 24.0, "kg"),
-    CarModel("Toyota Innova Crysta", "diesel", 1 / 10.5, "l"),
-    CarModel("Tata Tigor EV", "ev", 0.13, "kWh"),
+    CarModel("Maruti Dzire", "sedan", "cng", 1 / 24.0, "kg", 1.00),
+    CarModel("Toyota Etios", "sedan", "petrol", 1 / 14.0, "l", 1.00),
+    CarModel("Hyundai Aura", "sedan", "cng", 1 / 24.0, "kg", 1.00),
+    CarModel("Toyota Innova Crysta", "suv", "diesel", 1 / 10.5, "l", 1.45),
+    CarModel("Tata Tigor EV", "sedan", "ev", 0.13, "kWh", 1.00),
+    CarModel("Maruti WagonR", "hatchback", "cng", 1 / 26.0, "kg", 0.92),
+    CarModel("Maruti Swift", "hatchback", "petrol", 1 / 16.0, "l", 0.92),
+    CarModel("Maruti Ertiga", "suv", "cng", 1 / 20.0, "kg", 1.20),
 ]
+# While idle, riders request smaller cars a little more often and big cars less often; SUVs also get longer trips.
+REQUEST_RATE_MULT = {"hatchback": 1.05, "sedan": 1.00, "suv": 0.80}
+TRIP_LENGTH_MULT = {"hatchback": 0.90, "sedan": 1.00, "suv": 1.25}
 
 
 def model_of(idx: int) -> CarModel:
     return CAB_MODELS[idx % len(CAB_MODELS)]
+
+
+def rate_mult(idx: int) -> float:
+    return REQUEST_RATE_MULT[model_of(idx).body]
 
 
 # ---------------------------------------------------------------------------------------------------- platforms
@@ -117,11 +134,9 @@ def choose_platform(rng: random.Random, ts: float, cab_weights: Dict[str, float]
     return rng.choices(list(probs), list(probs.values()))[0]
 
 
-PREMIUM_CLASS = 1.45                   # SUV / MPV category (Innova Crysta) is priced well above the hatch and sedan classes
-
-
 def class_mult(idx: int) -> float:
-    return PREMIUM_CLASS if model_of(idx).name == "Toyota Innova Crysta" else 1.0
+    """Fare class of the cab's model: hatchback 0.92, sedan 1.00, Ertiga 1.20, Innova Crysta 1.45 (illustrative)."""
+    return model_of(idx).fare_mult
 
 
 def compute_fare(platform: str, km: float, minutes: float, surge: float, idx: int = 0) -> float:
@@ -235,8 +250,9 @@ class NodeIndex:
         return rng.choice(cands) if cands else None
 
 
-def target_trip_km(rng: random.Random, platform: str) -> float:
-    return min(14.0, max(3.0, rng.lognormvariate(math.log(PLATFORMS[platform].typ_km) - 0.08, 0.4)))
+def target_trip_km(rng: random.Random, platform: str, idx: int = 0) -> float:
+    mult = TRIP_LENGTH_MULT[model_of(idx).body]
+    return min(14.0, max(3.0, rng.lognormvariate(math.log(PLATFORMS[platform].typ_km * mult) - 0.08, 0.4)))
 
 
 # ---------------------------------------------------------------------------------------------------- messages
@@ -245,7 +261,7 @@ def started_message(trip: dict) -> dict:
         "schema_version": "1.0", "event_type": "cab_trip", "status": "started", "trip_id": trip["trip_id"],
         "asset_id": trip["asset_id"], "platform": trip["platform"], "requested_at": iso(trip["requested_at"]),
         "started_at": iso(trip["started_at"]), "pickup": trip["pickup"], "drop": trip["drop"],
-        "est_distance_km": trip["est_km"], "surge_multiplier": trip["surge"], "timestamp": iso(trip["started_at"]),
+        "est_distance_km": trip["est_km"], "surge_multiplier": trip["surge"], "body_type": trip["body"], "timestamp": iso(trip["started_at"]),
     }
 
 
@@ -257,7 +273,7 @@ def completed_message(trip: dict, backfill: bool = False) -> dict:
         "drop": trip["drop"], "distance_km": trip["km"], "empty_km": trip["empty_km"], "pickup_km": trip["pickup_km"],
         "duration_min": trip["minutes"], "fare_gross": trip["fare"], "surge_multiplier": trip["surge"], "tip": trip["tip"],
         "payment_mode": trip["payment"], "rider_rating": trip["rating"], "fuel_type": trip["fuel_type"],
-        "energy_used": trip["energy"], "energy_unit": trip["energy_unit"], "timestamp": iso(trip["ended_at"]),
+        "energy_used": trip["energy"], "energy_unit": trip["energy_unit"], "body_type": trip["body"], "timestamp": iso(trip["ended_at"]),
         "backfill": backfill,
     }
 
@@ -267,7 +283,7 @@ def cancelled_message(trip: dict, backfill: bool = False) -> dict:
         "schema_version": "1.0", "event_type": "cab_trip", "status": "cancelled", "trip_id": trip["trip_id"],
         "asset_id": trip["asset_id"], "platform": trip["platform"], "requested_at": iso(trip["requested_at"]),
         "cancelled_at": iso(trip["cancelled_at"]), "cancel_by": trip["cancel_by"], "empty_km": trip["empty_km"],
-        "pickup": trip["pickup"], "timestamp": iso(trip["cancelled_at"]), "backfill": backfill,
+        "pickup": trip["pickup"], "body_type": trip["body"], "timestamp": iso(trip["cancelled_at"]), "backfill": backfill,
     }
 
 
@@ -343,7 +359,7 @@ class CabAgent:
                 self._set("offline")
                 return []
             lat, lon = v.last_ll
-            rate = self.demand * demand_weight(now) * self.boost(now, lat, lon)
+            rate = self.demand * demand_weight(now) * rate_mult(self.idx) * self.boost(now, lat, lon)
             if rng.random() < 1.0 - math.exp(-rate * dt / 3600.0):
                 return self._request(now)
             return []
@@ -401,7 +417,7 @@ class CabAgent:
         cancels = rng.random() < p_cancel
         self.trip = {
             "trip_id": "T-%s-%d-%d" % (v.id.replace("-", ""), int(now), self.seq), "asset_id": v.id, "platform": platform,
-            "requested_at": now, "pickup_node": node, "pickup_ll": (la, lo), "pickup": place(la, lo),
+            "requested_at": now, "pickup_node": node, "pickup_ll": (la, lo), "pickup": place(la, lo), "body": self.model.body,
             "surge": sample_surge(rng, platform, now, near_event), "odo_request": v.odometer, "replans": 0,
             "cancel_at": now + rng.uniform(0.3, 0.8) * pickup_s if cancels else None,
             "cancel_by": sample_cancel_by(rng, self.idx),
@@ -428,7 +444,7 @@ class CabAgent:
     def _board(self, now: float) -> List[dict]:
         t, v, rng = self.trip, self.v, self.rng
         lat, lon = v.last_ll
-        km_target = target_trip_km(rng, t["platform"])
+        km_target = target_trip_km(rng, t["platform"], self.idx)
         straight = km_target / PATH_RATIO * 1000.0
         dnode = self.index.pick_ring(rng, lat, lon, 0.75 * straight, 1.25 * straight) or v.b
         for _ in range(4):
@@ -497,7 +513,7 @@ def backfill_messages(seed: int, n_vehicles: int, days: int, now: float, index: 
             break_done = False
             free_at, n = start, 0
             while True:
-                t = free_at + _exp_wait(rng, demand * demand_weight(free_at))
+                t = free_at + _exp_wait(rng, demand * demand_weight(free_at) * rate_mult(idx))
                 if t >= end:
                     break
                 if not break_done and t >= break_at:
@@ -516,7 +532,7 @@ def backfill_messages(seed: int, n_vehicles: int, days: int, now: float, index: 
                 requested = t
                 at_pickup = requested + pickup_km / CITY_KMH * 3600 * rng.uniform(0.8, 1.3)
                 trip = {"trip_id": trip_id, "asset_id": asset, "platform": platform, "requested_at": requested, "pickup": place(pla, plo),
-                        "empty_km": empty_km, "pickup_km": pickup_km}
+                        "empty_km": empty_km, "pickup_km": pickup_km, "body": model.body}
                 if rng.random() < PLATFORMS[platform].cancel * CANCEL_MULT.get(idx, 1.0):
                     trip.update({"cancelled_at": requested + rng.uniform(0.3, 0.8) * (at_pickup - requested),
                                  "cancel_by": sample_cancel_by(rng, idx)})
@@ -525,7 +541,7 @@ def backfill_messages(seed: int, n_vehicles: int, days: int, now: float, index: 
                         out.append(cancelled_message(trip, backfill=True))
                     free_at = trip["cancelled_at"]
                     continue
-                km = round(target_trip_km(rng, platform), 2)
+                km = round(target_trip_km(rng, platform, idx), 2)
                 speed = CITY_KMH * rng.uniform(0.8, 1.2)
                 minutes = round(km / speed * 60.0, 1)
                 started = at_pickup + rng.uniform(25, 50)

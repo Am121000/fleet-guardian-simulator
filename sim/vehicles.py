@@ -58,7 +58,7 @@ class RoadVehicle:
         self.id = "VH-%d" % (1001 + idx)
         self.device_id = "TCU_%d" % (1001 + idx)
         cm = model_of(idx)
-        self.make_model, self.fuel_type = cm.name, cm.fuel_type
+        self.make_model, self.fuel_type, self.body_type = cm.name, cm.fuel_type, cm.body
         self.hold = False                                   # parked: target speed 0 (waiting at a stand, boarding, offline)
         self.cab_state, self.platform, self.trip_id, self.loaded = "idle", None, None, False
         self.lapse_ticks = self.hard_brakes = 0             # counted so a trip can be rated down for a lapse during it

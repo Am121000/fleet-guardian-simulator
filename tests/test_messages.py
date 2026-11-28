@@ -12,7 +12,7 @@ TELEMETRY_KEYS = {
     "heading_deg", "altitude_m", "engine_rpm", "engine_temp_c", "coolant_temp_c", "throttle_position_pct",
     "fuel_level_pct", "fuel_consumption_lph", "odometer_km", "trip_distance_km", "ignition_on", "battery_voltage",
     "ambient_temp_c", "tyre_pressure_front_psi", "tyre_pressure_rear_psi", "gps",
-    "fuel_type", "cab_state", "platform", "trip_id", "loaded"}
+    "fuel_type", "body_type", "cab_state", "platform", "trip_id", "loaded"}
 EVENT_KEYS = {"schema_version", "event_type", "event_id", "name", "category", "venue", "lat", "lon", "radius_m",
               "start", "end", "expected_attendance", "impact", "synthetic", "timestamp"}
 TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
@@ -32,7 +32,9 @@ def test_telemetry_schema(net):
         assert m["schema_version"] == "1.0" and m["event_type"] == "fleet_telemetry"
         assert m["asset_id"] == "VH-%d" % (1001 + i) and m["device_id"] == "TCU_%d" % (1001 + i)
         assert m["asset_type"] == "passenger_car"
-        assert m["make_model"] in ("Maruti Dzire", "Toyota Etios", "Hyundai Aura", "Toyota Innova Crysta", "Tata Tigor EV")
+        assert m["make_model"] in ("Maruti Dzire", "Toyota Etios", "Hyundai Aura", "Toyota Innova Crysta", "Tata Tigor EV",
+                                   "Maruti WagonR", "Maruti Swift", "Maruti Ertiga")
+        assert m["body_type"] in ("hatchback", "sedan", "suv")
         assert m["fuel_type"] in ("cng", "petrol", "diesel", "ev") and m["cab_state"] == "idle"
         assert m["platform"] is None and m["trip_id"] is None and m["loaded"] is False
         assert TS.match(m["timestamp"])

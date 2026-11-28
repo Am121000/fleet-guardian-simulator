@@ -41,6 +41,7 @@ def telemetry_message(vehicle, s: dict, ts: float) -> dict:
         "tyre_pressure_rear_psi": s["tyre_rear"],
         "gps": {"latitude": s["lat"], "longitude": s["lon"], "accuracy_m": s["accuracy"]},
         "fuel_type": vehicle.fuel_type,
+        "body_type": vehicle.body_type,
         "cab_state": vehicle.cab_state,
         "platform": vehicle.platform,
         "trip_id": vehicle.trip_id,

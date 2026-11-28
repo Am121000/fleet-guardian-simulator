@@ -42,7 +42,7 @@ class Config:
     output: str = "http"
     backend_url: str = "http://localhost:8080"
     ingest_token: str = ""
-    vehicles: int = 12
+    vehicles: int = 16
     interval_ms: int = 1000
     seed: int = 7
     scale: float = 1.0
@@ -73,7 +73,7 @@ def load_config(env: Mapping[str, str] = None) -> Config:
     output = (env.get("OUTPUT") or "http").strip().lower()
     if output not in OUTPUTS:
         raise ConfigError("OUTPUT must be one of %s, got %r" % (", ".join(OUTPUTS), output))
-    vehicles = _num(env, "SIM_VEHICLES", 12, int)
+    vehicles = _num(env, "SIM_VEHICLES", 16, int)
     if not (1 <= vehicles <= MAX_VEHICLES):
         raise ConfigError("SIM_VEHICLES must be between 1 and %d, got %d" % (MAX_VEHICLES, vehicles))
     interval_ms = _num(env, "SIM_INTERVAL_MS", 1000, int)
