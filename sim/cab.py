@@ -117,8 +117,16 @@ def choose_platform(rng: random.Random, ts: float, cab_weights: Dict[str, float]
     return rng.choices(list(probs), list(probs.values()))[0]
 
 
-def compute_fare(platform: str, km: float, minutes: float, surge: float) -> float:
-    return max(MIN_FARE, round((BASE_FARE + PER_KM * km + PER_MIN * minutes) * PLATFORMS[platform].fare_mult * surge, 2))
+PREMIUM_CLASS = 1.45                   # SUV / MPV category (Innova Crysta) is priced well above the hatch and sedan classes
+
+
+def class_mult(idx: int) -> float:
+    return PREMIUM_CLASS if model_of(idx).name == "Toyota Innova Crysta" else 1.0
+
+
+def compute_fare(platform: str, km: float, minutes: float, surge: float, idx: int = 0) -> float:
+    raw = (BASE_FARE + PER_KM * km + PER_MIN * minutes) * class_mult(idx)
+    return max(MIN_FARE, round(raw * PLATFORMS[platform].fare_mult * surge, 2))
 
 
 def sample_surge(rng: random.Random, platform: str, ts: float, near_event: bool) -> float:
@@ -161,8 +169,8 @@ def efficiency_penalty(idx: int, days_ago: float = 0.0, tyre_front: Optional[flo
     the live tyre pressure / engine baseline temperature."""
     if idx == 6:
         if tyre_front is None:
-            return 0.07 * max(0.0, min(1.0, 1 - days_ago / 3.0))
-        return min(0.10, 0.07 + max(0.0, 34.0 - tyre_front) * 0.006)
+            return 0.09 * max(0.0, min(1.0, 1 - days_ago / 3.0)) ** 0.5
+        return min(0.12, 0.09 + max(0.0, 34.0 - tyre_front) * 0.006)
     if idx == 8:
         if base_temp is None:
             return 0.04 * max(0.0, min(1.0, 1 - days_ago / 3.0))
@@ -447,7 +455,7 @@ class CabAgent:
                                      base_temp=v.base_temp if self.idx == 8 else None)
         t.update({
             "ended_at": now, "km": km, "minutes": minutes, "payment": payment, "tip": sample_tip(rng, payment),
-            "fare": compute_fare(t["platform"], km, minutes, t["surge"]), "rating": sample_rating(rng, t["platform"], self.idx, lapse),
+            "fare": compute_fare(t["platform"], km, minutes, t["surge"], self.idx), "rating": sample_rating(rng, t["platform"], self.idx, lapse),
             "fuel_type": self.model.fuel_type, "energy_unit": self.model.unit,
             "energy": energy_used(rng, self.idx, t["empty_km"] + km, penalty),
         })
@@ -530,7 +538,7 @@ def backfill_messages(seed: int, n_vehicles: int, days: int, now: float, index: 
                 days_ago = max(0.0, (now - ended) / 86400.0)
                 trip.update({
                     "started_at": started, "ended_at": ended, "drop": place(dla, dlo), "km": km, "minutes": minutes, "surge": surge,
-                    "fare": compute_fare(platform, km, minutes, surge), "payment": payment, "tip": sample_tip(rng, payment),
+                    "fare": compute_fare(platform, km, minutes, surge, idx), "payment": payment, "tip": sample_tip(rng, payment),
                     "rating": sample_rating(rng, platform, idx, lapse), "fuel_type": model.fuel_type, "energy_unit": model.unit,
                     "energy": energy_used(rng, idx, empty_km + km, efficiency_penalty(idx, days_ago=days_ago)),
                 })

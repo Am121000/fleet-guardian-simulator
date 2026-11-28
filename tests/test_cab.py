@@ -118,7 +118,9 @@ def test_fare_formula_and_minimum(live, history):
     assert compute_fare("uber", 10.0, 25.0, 1.0) == round((55 + 135 + 40) * 1.08, 2)
     assert compute_fare("ola", 10.0, 25.0, 1.5) == round((55 + 135 + 40) * 1.0 * 1.5, 2)
     for m in [m for m in live[1] + history if m["status"] == "completed"]:
-        expect = max(120.0, round((55 + 13.5 * m["distance_km"] + 1.6 * m["duration_min"]) * PLATFORMS[m["platform"]].fare_mult
+        from sim.cab import class_mult
+        idx = int(m["asset_id"].split("-")[1]) - 1001
+        expect = max(120.0, round((55 + 13.5 * m["distance_km"] + 1.6 * m["duration_min"]) * class_mult(idx) * PLATFORMS[m["platform"]].fare_mult
                                   * m["surge_multiplier"], 2))
         assert abs(m["fare_gross"] - expect) < 0.011, m
         assert m["surge_multiplier"] == 1.0 or 1.2 <= m["surge_multiplier"] <= 2.0
@@ -303,3 +305,10 @@ def test_cabs_do_not_take_trips_when_disabled(net):
     f = Fleet(6, 7, net)
     msgs = [m for t in range(300) for m in f.tick(T0 + t, 1.0)]
     assert all(m["event_type"] == "fleet_telemetry" and m["cab_state"] == "idle" and m["platform"] is None for m in msgs)
+
+
+def test_premium_class_and_visible_fuel_economy_decline():
+    from sim.cab import compute_fare, efficiency_penalty, class_mult
+    assert class_mult(3) == 1.45 and class_mult(0) == 1.0                              # idx 3 is the Innova Crysta
+    assert compute_fare("uber", 10.0, 25.0, 1.0, 3) == round((55 + 135 + 40) * 1.45 * 1.08, 2)
+    assert efficiency_penalty(6, days_ago=0.0) > 0.08 and efficiency_penalty(6, days_ago=4.0) == 0.0
