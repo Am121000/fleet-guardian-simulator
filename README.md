@@ -1,14 +1,20 @@
 # Fleet Guardian: data simulator
 
-One small Python 3.9 app that simulates **all** the data the Fleet Guardian backend consumes and sends it either to
-**Kafka** (on Condense) or over **HTTP** (local testing, no Kafka needed):
+One small Python 3.9 app that simulates **all** the data the Fleet Guardian backend consumes for a **cab fleet** in
+Bengaluru and sends it either to **Kafka** (on Condense) or over **HTTP** (local testing, no Kafka needed):
 
-* **Vehicle telemetry** (`event_type: fleet_telemetry`): vehicles drive on real Bengaluru roads (OpenStreetMap), follow
-  road geometry, slow for turns and junctions, and cruise below each road's speed limit unless scripted to misbehave.
-  The keys match the Condense Data Simulator sample (`asset_id`, `speed_kmh`, `engine_temp_c`, `gps.latitude`, ...).
+* **Vehicle telemetry** (`event_type: fleet_telemetry`): passenger cars drive on real Bengaluru roads (OpenStreetMap),
+  follow road geometry, slow for turns and junctions, and cruise below each road's speed limit unless scripted to
+  misbehave. The keys match the Condense Data Simulator sample (`asset_id`, `speed_kmh`, `engine_temp_c`,
+  `gps.latitude`, ...), plus `fuel_type`, `cab_state`, `platform`, `trip_id` and `loaded`.
+* **Ride-hailing trips** (`event_type: cab_trip`): every cab takes trips from Uber, Ola, Rapido and Namma Yatri with
+  fares, empty kilometres, rider ratings, cancellations and energy use. A week of history is sent first (backfill).
 * **City events** (`event_type: city_event`): stadium matches, concerts, an expo and tech-park shift changes.
-  **All events are synthetic**: the venues are real places but the schedule and attendance are invented, and the
-  coordinates are approximate. Events are republished every 60 s; the backend upserts by `event_id`.
+  Events raise ride demand (and surge) near the venue and slow traffic there.
+
+> **Everything is simulated.** Every trip, fare, rating, cancellation and city event is invented. The platform profiles
+> below are illustrative numbers chosen to look like a plausible city-cab day. They are not measured platform data, and
+> the platform names are used only as labels (no logos, no affiliation).
 
 ```
 simulator --OUTPUT=http--> POST <BACKEND_URL>/api/ingest            (local)
@@ -16,19 +22,128 @@ simulator --OUTPUT=kafka-> Condense topic (key = asset_id/event_id) (deployed)
 simulator --OUTPUT=stdout-> terminal                                (debug)
 ```
 
-## How realistic is the data?
+## The fleet
+
+| Vehicle | Model | Fuel | Consumption used for `energy_used` |
+|---|---|---|---|
+| `VH-1001`, `VH-1006`, `VH-1011` | Maruti Dzire | CNG | 24 km/kg |
+| `VH-1002`, `VH-1007`, `VH-1012` | Toyota Etios | petrol | 14 km/l |
+| `VH-1003`, `VH-1008` | Hyundai Aura | CNG | 24 km/kg |
+| `VH-1004`, `VH-1009` | Toyota Innova Crysta | diesel | 10.5 km/l |
+| `VH-1005`, `VH-1010` | Tata Tigor EV | EV | 0.13 kWh/km |
+
+(Models cycle by vehicle index: index 0 Dzire, 1 Etios, 2 Aura, 3 Innova Crysta, 4 Tigor EV, then repeat. `asset_type` is
+`passenger_car`.)
+
+### Scripted cabs (so every demo has signal)
+
+| Vehicle | Behaviour |
+|---|---|
+| `VH-1001` | one speeding lapse 2 to 7 minutes in; rates lower (about 4.4) |
+| `VH-1002` | engine overheats once |
+| `VH-1003` | hard braking, then speeding; rates lower (about 4.4) |
+| `VH-1004`, `VH-1005` | start with low fuel (diesel tank 15%, EV charge 21%) |
+| `VH-1006` | leaves the 7 km operating area once and comes back; cancels more rides as a driver |
+| `VH-1007` | front tyre slow puncture, 0.006 psi per tick, floor 20 psi; uses up to +10% more energy per km |
+| `VH-1008` | battery drifts down 0.0005 V per tick, 13.9 V toward 11.6 V, then flat |
+| `VH-1009` | failing cooling system: engine baseline +0.008 C per tick while moving, up to 106 C; up to +5% energy per km |
+| `VH-1010` | recurring short overheating episodes |
+| others | healthy drivers with rare, brief lapses |
+
+Degradation rates are **per emitted tick**, not per wall-clock second. The maintenance faults are accelerated (real ones
+develop over days) so a demo shows them within minutes.
+
+## Trips
+
+### Lifecycle (live)
+An idle, online cab cruises for a few minutes after a drop and then parks at a stand. It receives a ride request at a rate
+`SIM_DEMAND x hourly weight` per hour (weight 1.0 at the 9 AM and 6 PM peaks, about 0.2 mid-afternoon, about 0.03 at night),
+times 2.5 within twice the radius of a live city event venue and for 20 minutes after the event ends. The cab then drives
+(real routing on the road network) to a pickup within about 1.5 km, a short boarding stop (`started` is sent when the
+passenger boards), a drive to a drop 3 to 14 km away inside the operating area, and `completed`. A request can instead end
+as `cancelled` before boarding. Every few hours a cab goes offline for a 10 to 25 minute break. Cabs on a scripted route or
+heading to an event do not take requests until they get there.
+
+### Telemetry fields that follow the trips
+| Field | Meaning |
+|---|---|
+| `cab_state` | `on_trip` (heading to the pickup, boarding or carrying a passenger), `idle`, or `offline` (break; `ignition_on` false, rpm 0) |
+| `platform` | the platform the cab is working for; `null` when offline |
+| `trip_id` | the current trip while `on_trip`, else `null` |
+| `loaded` | `true` only while the passenger is on board (after boarding, until the drop) |
+| `fuel_type` | `cng`, `petrol`, `diesel` or `ev` |
+
+### Trip messages (`event_type: "cab_trip"`, Kafka key = `asset_id`, `schema_version "1.0"`)
+
+| Field | `started` | `completed` | `cancelled` |
+|---|---|---|---|
+| `status` | `"started"` | `"completed"` | `"cancelled"` |
+| `trip_id`, `asset_id`, `platform` (`uber`, `ola`, `rapido`, `namma_yatri`), `requested_at` | yes | yes | yes |
+| `started_at` | yes | yes | |
+| `ended_at` / `cancelled_at` | | `ended_at` | `cancelled_at` |
+| `pickup`, `drop` (`{lat, lon, zone}`) | both | both | pickup only |
+| `est_distance_km`, `surge_multiplier` | yes | `surge_multiplier` | |
+| `distance_km` (loaded), `duration_min`, `pickup_km` | | yes | |
+| `empty_km` | | yes | yes |
+| `fare_gross` (INR, includes surge), `tip`, `payment_mode` (`upi`/`cash`/`card`), `rider_rating` (1-5) | | yes | |
+| `fuel_type`, `energy_used`, `energy_unit` (`l` petrol and diesel, `kg` CNG, `kWh` EV) | | yes | |
+| `cancel_by` (`rider`/`driver`) | | | yes |
+| `timestamp` | started_at | ended_at | cancelled_at |
+| `backfill` (history, see below) | | yes | yes |
+
+* `empty_km` is the unloaded distance attributable to the trip: what the cab drove since its previous drop (cruising while
+  waiting) plus the drive to this pickup. `pickup_km` is only the last part. `energy_used` covers `empty_km + distance_km`.
+* `zone` is the nearest of 12 Bengaluru area centres (Koramangala, Indiranagar, MG Road, Whitefield, Rajajinagar, Jayanagar,
+  Hebbal, Shivajinagar, Malleshwaram, Richmond Town, Banashankari, Marathahalli).
+* Fare = (55 + 13.5 x km + 1.6 x minutes) x platform multiplier x surge, minimum 120 INR. Tips on about 8% of non-cash
+  trips (10 to 50 INR).
+
+Examples (live, generated by this simulator):
+
+```json
+{"schema_version":"1.0","event_type":"cab_trip","status":"started","trip_id":"T-VH1006-1800000020-1","asset_id":"VH-1006","platform":"rapido","requested_at":"2027-01-15T08:00:20.000Z","started_at":"2027-01-15T08:02:51.000Z","pickup":{"lat":12.96361,"lon":77.58496,"zone":"Richmond Town"},"drop":{"lat":12.97031,"lon":77.53744,"zone":"Rajajinagar"},"est_distance_km":6.74,"surge_multiplier":1.0,"timestamp":"2027-01-15T08:02:51.000Z"}
+{"schema_version":"1.0","event_type":"cab_trip","status":"completed","trip_id":"T-VH1006-1800000020-1","asset_id":"VH-1006","platform":"rapido","requested_at":"2027-01-15T08:00:20.000Z","started_at":"2027-01-15T08:02:51.000Z","ended_at":"2027-01-15T08:14:43.000Z","pickup":{"lat":12.96361,"lon":77.58496,"zone":"Richmond Town"},"drop":{"lat":12.97031,"lon":77.53744,"zone":"Rajajinagar"},"distance_km":6.4,"empty_km":1.408,"pickup_km":1.166,"duration_min":11.9,"fare_gross":137.98,"surge_multiplier":1.0,"tip":0,"payment_mode":"upi","rider_rating":5,"fuel_type":"cng","energy_used":0.324,"energy_unit":"kg","timestamp":"2027-01-15T08:14:43.000Z","backfill":false}
+{"schema_version":"1.0","event_type":"cab_trip","status":"cancelled","trip_id":"T-VH1008-1800003431-3","asset_id":"VH-1008","platform":"ola","requested_at":"2027-01-15T08:57:11.000Z","cancelled_at":"2027-01-15T08:58:25.000Z","cancel_by":"rider","empty_km":0.598,"pickup":{"lat":12.92766,"lon":77.55488,"zone":"Banashankari"},"timestamp":"2027-01-15T08:58:25.000Z","backfill":false}
+```
+
+### Platform profiles (illustrative)
+
+| Platform | Fare multiplier | Share at peak / off-peak | Cancellation | Rider rating (mean) | Surge chance at peak | Typical trip | Payment (UPI / card / cash) |
+|---|---|---|---|---|---|---|---|
+| `uber` | 1.08 | 38% / 22% | 7% | 4.72 | 25% | 9.5 km | 55 / 25 / 20 |
+| `ola` | 1.00 | 27% / 20% | 10% | 4.62 | 15% | 8.5 km | 50 / 20 / 30 |
+| `rapido` | 0.86 | 25% / 33% | 6% | 4.78 | 5% | 6.5 km | 60 / 10 / 30 |
+| `namma_yatri` | 0.94 | 10% / 25% | 4% | 4.82 | 3% | 7.0 km | 40 / 5 / 55 |
+
+Each cab also has a fixed, deterministic preference for the platforms (a seeded mix), so cabs differ. Surge is 1.2 to 1.8x
+(1.4 to 2.0x and more likely near a live event). Vehicles `VH-1001` and `VH-1003` rate about 0.3 lower, and any trip that
+overlaps a speeding or hard-braking lapse is rated 0.6 lower on average.
+
+### What a simulated cab day looks like
+About 8 to 15 trips a day, roughly 20 to 35% empty kilometres, about INR 2,000 to 3,500 gross, ratings mostly between 4.4
+and 4.9 (measured on the generated history by the tests).
+
+### Backfill
+Before the live loop, `SIM_BACKFILL_DAYS` (default 7) days of **historical `completed` and `cancelled` trips** are sent
+for every cab (up to 500 cabs), timestamps in the past, `backfill: true`. They are deterministic for a seed and use stable
+ids such as `H-VH1001-2027-01-08-03` (vehicle, IST date, request number) so a restart upserts instead of duplicating.
+They end 60 seconds before the simulator starts. HTTP sends them as one array of up to 200 per POST; Kafka sends one
+message each. History uses a simple speed model (average 22 km/h, plus or minus 20%) instead of the road routing.
+
+The last 3 days of history for `VH-1007` and `VH-1009` show a ramp in `energy_used` per km (up to +7% and +4%), which the
+live trips continue (up to +10% and +5%), so a fuel-economy decline is measurable and links to the maintenance faults.
+
+## How realistic is the telemetry?
 Vehicles drive in real time on real roads, so the reported speed matches the distance covered. Normal drivers cruise at
 72 to 92% of each road's limit and have rare, brief lapses (about one speeding episode per vehicle per hour, one hard stop
-per hour). Three vehicles have one scripted lapse (speeding, overheating, hard braking) two to seven minutes after start.
-Four vehicles carry maintenance faults: a slow puncture, a failing charging system, a failing cooling system and recurring
-short overheating. **Those faults are accelerated** (real ones develop over days) so a demo shows them within minutes.
+per hour). Three cabs have one scripted lapse (speeding, overheating, hard braking) two to seven minutes after start.
 Vehicles already around a live city event start near its venue; the traffic slowdown there is a fixed 45% of cruise speed.
 All of it is simulated.
 
 ## Run locally
 
 ```bash
-./run.sh stdout --ticks 5     # print 5 ticks of messages and exit (good first check)
+./run.sh stdout --ticks 5     # print 5 ticks of messages (plus a week of trip history) and exit
 ./run.sh                      # send to the backend at http://localhost:8080 (override with BACKEND_URL)
 ./run.sh test                 # run the tests
 ```
@@ -46,10 +161,13 @@ retries on every tick.
 | `INGEST_TOKEN` | empty | sent as `Authorization: Bearer <token>` (must match the backend's token) |
 | `SIM_VEHICLES` | `12` | 1 to 10000 |
 | `SIM_INTERVAL_MS` | `1000` | at least 200 |
-| `SIM_SEED` | `7` | same seed, same fleet and same event dispatch |
-| `SIM_SCALE` | `1.0` | movement multiplier. 1 = real time: the distance covered matches the reported speed. Higher values make vehicles cover more road per tick and break that consistency |
-| `SIM_EVENTS` | `true` | publish city events and let them affect the fleet |
-| `SIM_EVENT_SHARE` | `0.25` | share of vehicles routed to an active event's venue |
+| `SIM_SEED` | `7` | same seed, same fleet, platform mixes, history and event dispatch |
+| `SIM_SCALE` | `1.0` | movement multiplier. 1 = real time. Higher values make cabs cover more road per tick, which also shortens trip durations as measured on the real clock |
+| `SIM_TRIPS` | `true` | `false` = telemetry (and events) only: no trips, no history |
+| `SIM_DEMAND` | `9` | ride requests per idle cab per hour at demand weight 1.0 (the daily curve scales it) |
+| `SIM_BACKFILL_DAYS` | `7` | days of historical trips sent at start (0 to 60; 0 disables) |
+| `SIM_EVENTS` | `true` | publish city events and let them affect the fleet and the ride demand |
+| `SIM_EVENT_SHARE` | `0.25` | share of cabs routed to an active event's venue |
 | `KAFKA_BOOTSTRAP` | | `host:port` from the Condense Monitoring page (required for `kafka`) |
 | `KAFKA_TOPIC` | | required for `kafka`; Condense only allows topics starting with your account prefix (e.g. `sales-ocean_`) |
 | `KAFKA_SECURITY_PROTOCOL` | `SASL_PLAINTEXT` | Condense broker shows SASL_PLAINTEXT |
@@ -63,48 +181,32 @@ Invalid values stop the app at start with a clear message (e.g. `SIM_VEHICLES mu
 ## What it emits
 
 **Telemetry** (Kafka key = `asset_id`, e.g. `VH-1001`):
-`schema_version "1.0"`, `event_type "fleet_telemetry"`, `asset_id`, `asset_type "light_commercial"`, `device_id`
+`schema_version "1.0"`, `event_type "fleet_telemetry"`, `asset_id`, `asset_type "passenger_car"`, `device_id`
 (`TCU_1001`), `make_model`, `timestamp` (ISO-8601 UTC with milliseconds, `Z`), `speed_kmh`, `heading_deg`,
-`altitude_m`, `engine_rpm`, `engine_temp_c`, `coolant_temp_c`, `throttle_position_pct`, `fuel_level_pct`,
-`fuel_consumption_lph`, `odometer_km`, `trip_distance_km`, `ignition_on`, `battery_voltage`, `ambient_temp_c`,
-`tyre_pressure_front_psi`, `tyre_pressure_rear_psi`, `gps {latitude, longitude, accuracy_m}`.
+`altitude_m`, `engine_rpm`, `engine_temp_c`, `coolant_temp_c`, `throttle_position_pct`, `fuel_level_pct` (battery charge
+for the EV), `fuel_consumption_lph`, `odometer_km`, `trip_distance_km`, `ignition_on`, `battery_voltage`, `ambient_temp_c`,
+`tyre_pressure_front_psi`, `tyre_pressure_rear_psi`, `gps {latitude, longitude, accuracy_m}`, `fuel_type`, `cab_state`,
+`platform`, `trip_id`, `loaded`.
 
 **City event** (Kafka key = `event_id`): `schema_version`, `event_type "city_event"`, `event_id`, `name`,
 `category` (`tech_park|stadium|concert|expo`), `venue`, `lat`, `lon`, `radius_m`, `start`, `end`,
 `expected_attendance`, `impact` (`high|medium|low`), `synthetic true`, `timestamp`.
 
-### Scripted vehicles (so every demo has signal)
-
-| Vehicle | Behaviour |
-|---|---|
-| `VH-1001` | speeds early |
-| `VH-1002` | engine overheats early |
-| `VH-1003` | hard braking, then speeding |
-| `VH-1004`, `VH-1005` | start with low fuel |
-| `VH-1006` | leaves the 7 km operating area once |
-| `VH-1007` | front tyre slow leak, 0.02 psi per tick, floor 20 psi |
-| `VH-1008` | battery drifts down 0.0012 V per tick, 13.9 V toward 11.6 V, then flat |
-| `VH-1009` | failing cooling system: engine baseline +0.01 C per tick while moving, up to 106 C |
-| `VH-1010` | frequent short heat episodes |
-| others | healthy |
-
-Degradation rates are **per emitted tick**, not per wall-clock second. At `SIM_INTERVAL_MS=1000` a tick is one
-second; at 200 the same degradation happens five times faster in wall-clock time.
-
 ### Events and the fleet
 
 Events are defined relative to simulator start (`start_offset_min`, `duration_min`), so a demo always has one
 active event (the IPL match, already 20 min in) and upcoming ones (a shift change in 5 min, a concert in 8 min).
-While an event is active, vehicles within 2x its radius slow to 45% of cruise speed (congestion), and a share of
-vehicles (`SIM_EVENT_SHARE`) is routed to the venue once, then roams again. Selection is deterministic per seed.
-`VH-1001`, `VH-1002` and `VH-1006` keep their scripted routes and are never dispatched.
+While an event is active, vehicles within 2x its radius slow to 45% of cruise speed (congestion), ride requests there are
+2.5x more frequent (and also for 20 minutes after the event ends), and a share of cabs (`SIM_EVENT_SHARE`) is routed to the
+venue once, then roams again. Selection is deterministic per seed. `VH-1001`, `VH-1002` and `VH-1006` keep their scripted
+routes and are never dispatched.
 
 ## Deploy on Condense (notes)
 
 1. Push this repo; Condense clones, builds the `Dockerfile` (`python:3.9-slim`, `CMD python main.py`) and runs it.
 2. Set `OUTPUT=kafka`, `KAFKA_BOOTSTRAP`, `KAFKA_TOPIC` (must start with your `sales-ocean_` prefix and already
    exist), `KAFKA_USERNAME`, `KAFKA_PASSWORD` as environment variables on the app. Do not bake them into the image.
-3. The backend consumes the same topic and tells the two message types apart by `event_type`.
+3. The backend consumes the same topic and tells the message types apart by `event_type`.
 
 ## Honest limitations
 
@@ -112,11 +214,17 @@ vehicles (`SIM_EVENT_SHARE`) is routed to the venue once, then roams again. Sele
   producer (keys, JSON payload, reconnect with backoff, drop-and-count instead of crashing), nothing more. Our earlier
   connection attempt to the Condense broker from a laptop was closed by the broker, so the first real test is on
   Condense itself.
+* **All trip data is simulated.** In real life the trips would come from each platform's partner tools or the drivers' own
+  logs. The fare formula, platform profiles, demand curve, ratings and cancellation rates are illustrative, not measured.
+* A live trip takes real time (10 to 40 minutes), so completed live trips appear a while after start. Use `SIM_SCALE`
+  above 1 only for quick checks: it compresses trip durations too.
+* History uses a simpler model than live trips (no road routing; positions are random places in the operating area).
 * Speed: on a laptop one tick for 1,000 vehicles takes about 0.1 s and for 10,000 vehicles about 1.1 s, so 10,000
-  vehicles cannot be sustained at a 1,000 ms interval (use a longer interval).
+  vehicles cannot be sustained at a 1,000 ms interval (use a longer interval). Trips add a little cost per request.
 * Events are synthetic and the venue coordinates are approximate. Congestion is a simple speed factor, not a traffic
   model.
-* One process, one topic, no persistence: restarting the simulator restarts the fleet and the event clock.
+* One process, one topic, no persistence: restarting the simulator restarts the fleet and the event clock (history is
+  re-sent with the same ids).
 
 ## Data and attribution
 

@@ -48,6 +48,9 @@ class Config:
     scale: float = 1.0
     events: bool = True
     event_share: float = 0.25
+    trips: bool = True
+    demand: float = 9.0
+    backfill_days: int = 7
     kafka: Dict[str, str] = field(default_factory=dict)
 
     @property
@@ -59,10 +62,10 @@ class Config:
         if k.get("password"):
             k["password"] = "***"
         return ("Config(output=%r, backend_url=%r, ingest_token=%r, vehicles=%d, interval_ms=%d, seed=%d, scale=%g, "
-                "events=%r, event_share=%g, kafka=%r)" % (self.output, self.backend_url,
+                "events=%r, event_share=%g, trips=%r, demand=%g, backfill_days=%d, kafka=%r)" % (self.output, self.backend_url,
                                                          "***" if self.ingest_token else "", self.vehicles,
                                                          self.interval_ms, self.seed, self.scale, self.events,
-                                                         self.event_share, k))
+                                                         self.event_share, self.trips, self.demand, self.backfill_days, k))
 
 
 def load_config(env: Mapping[str, str] = None) -> Config:
@@ -82,6 +85,12 @@ def load_config(env: Mapping[str, str] = None) -> Config:
     share = _num(env, "SIM_EVENT_SHARE", 0.25, float)
     if not (0.0 <= share <= 1.0):
         raise ConfigError("SIM_EVENT_SHARE must be between 0 and 1, got %g" % share)
+    demand = _num(env, "SIM_DEMAND", 9.0, float)
+    if not (0.0 < demand <= 2000.0):
+        raise ConfigError("SIM_DEMAND must be between 0 and 2000 requests per idle cab per hour, got %g" % demand)
+    backfill = _num(env, "SIM_BACKFILL_DAYS", 7, int)
+    if not (0 <= backfill <= 60):
+        raise ConfigError("SIM_BACKFILL_DAYS must be between 0 and 60, got %d" % backfill)
     backend = (env.get("BACKEND_URL") or "http://localhost:8080").strip()
     if output == "http" and not backend.lower().startswith(("http://", "https://")):
         raise ConfigError("BACKEND_URL must start with http:// or https://, got %r" % backend)
@@ -96,7 +105,8 @@ def load_config(env: Mapping[str, str] = None) -> Config:
     }
     cfg = Config(output=output, backend_url=backend, ingest_token=(env.get("INGEST_TOKEN") or "").strip(),
                  vehicles=vehicles, interval_ms=interval_ms, seed=_num(env, "SIM_SEED", 7, int), scale=scale,
-                 events=_bool(env, "SIM_EVENTS", True), event_share=share, kafka=kafka)
+                 events=_bool(env, "SIM_EVENTS", True), event_share=share, trips=_bool(env, "SIM_TRIPS", True),
+                 demand=demand, backfill_days=backfill, kafka=kafka)
     if output == "kafka":
         validate_kafka(kafka)
     return cfg

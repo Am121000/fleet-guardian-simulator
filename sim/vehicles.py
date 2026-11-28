@@ -1,4 +1,4 @@
-"""Vehicles that drive along real OpenStreetMap roads, plus the fleet that coordinates them.
+"""Cabs that drive along real OpenStreetMap roads (and optionally take ride-hailing trips), plus the fleet that coordinates them.
 
 Behaviour per vehicle index (so every demo has signal):
   0, 1, 2   one scripted lapse each, 2 to 7 minutes after start: speeding / engine overheating / hard braking then speeding
@@ -13,6 +13,9 @@ Vehicles drive in real time (SIM_SCALE=1): the distance covered matches the spee
 faults are accelerated (real faults develop over days) so a demo shows them within minutes.
 All degradation rates apply per EMITTED TICK (one telemetry message per vehicle), not per wall-clock second.
 
+With trips enabled each cab idles (cruising a little, mostly parked at a stand), receives ride requests that follow an
+hourly demand curve, drives to the pickup, boards the passenger, drives to the drop and completes the trip (sim/cab.py).
+
 While a city event is active, vehicles within 2x its radius slow to 45% of cruise speed (congestion) and a share of
 vehicles (default 25%) are routed to the venue, then roam again. Selection is deterministic for a given seed.
 """
@@ -23,6 +26,7 @@ import random
 import zlib
 from typing import Dict, List, Optional, Set, Tuple
 
+from .cab import CabAgent, NodeIndex, model_of
 from .events import CityEvent, EventSchedule
 from .messages import telemetry_message
 from .roads import RoadNetwork
@@ -30,7 +34,6 @@ from .roads import RoadNetwork
 CENTER = (12.9716, 77.5946)
 SCENARIO_TARGETS = {0: (12.9763, 77.5929), 1: (12.958, 77.642)}   # school zone, no-go-east
 OPS_RADIUS_M = 6900.0
-MAKES = ["Tata Ace Gold", "Mahindra Bolero Pickup", "Ashok Leyland Dost"]
 CONGESTION_FACTOR = 0.45
 CONGESTION_RADIUS_X = 2.0
 SPAWN_NEAR_EVENT_M = 1100.0                  # at start, vehicles already around an active event are placed near its venue
@@ -54,7 +57,11 @@ class RoadVehicle:
         self.net = net
         self.id = "VH-%d" % (1001 + idx)
         self.device_id = "TCU_%d" % (1001 + idx)
-        self.make_model = MAKES[idx % len(MAKES)]
+        cm = model_of(idx)
+        self.make_model, self.fuel_type = cm.name, cm.fuel_type
+        self.hold = False                                   # parked: target speed 0 (waiting at a stand, boarding, offline)
+        self.cab_state, self.platform, self.trip_id, self.loaded = "idle", None, None, False
+        self.lapse_ticks = self.hard_brakes = 0             # counted so a trip can be rated down for a lapse during it
         self.speed = rng.uniform(20, 40)
         self.temp = 90.0 + rng.uniform(-1.0, 1.0)         # start at operating temperature
         self.base_temp = 90.0                              # temperature the engine settles to
@@ -83,6 +90,7 @@ class RoadVehicle:
         self.came_from: Optional[int] = None
         self.route: List[int] = []
         self.free_roam = False
+        self.left_once = False
         self.stop_ticks = 0
         self.b, self.way, self.length, self.bearing = net.random_next(self.a, None, rng, OPS_RADIUS_M)
         self.s = rng.uniform(0, self.length)
@@ -96,6 +104,7 @@ class RoadVehicle:
     def _plan_route(self, dst: int) -> None:
         path = self.net.shortest_path(self.b, dst)
         self.route = path[1:] if len(path) > 1 else []
+        self.nxt = self._choose_next()                       # the next edge must follow the new route, not the old roam
 
     def place_near(self, lat: float, lon: float, radius_m: float) -> bool:
         """Put the vehicle on a road within radius_m of a point (it was already in the area when the event began)."""
@@ -129,8 +138,13 @@ class RoadVehicle:
         self.came_from, self.a = self.a, self.b
         self.b, self.way, self.length, self.bearing = self.nxt
         self.s = 0.0
-        if self.age > 30 and self.idx == 5 and not self.free_roam and not self.route:
-            self._send_out_of_area()
+        if self.idx == 5 and self.cab_state == "idle":              # the scripted geofence exit: leave the area once, then come back
+            if not self.left_once and self.age > 30 and not self.free_roam and not self.route:
+                self.left_once = True
+                self._send_out_of_area()
+            elif self.free_roam and not self.route:
+                self.free_roam = False
+                self._plan_route(self.net.nearest_node(*CENTER))
         self.nxt = self._choose_next()
         if self.rng.random() < 0.05:                       # junction / traffic light
             self.stop_ticks = self.rng.randint(2, 5)
@@ -147,6 +161,8 @@ class RoadVehicle:
         return float(self.net.ways[self.way]["limit"])
 
     def cruise_target(self) -> float:
+        if self.hold:
+            return 0.0
         if self.stop_ticks > 0:
             self.stop_ticks -= 1
             return 0.0
@@ -195,13 +211,16 @@ class RoadVehicle:
                 self.speed = max(self.speed, self.limit() * 1.7)
         if self.burst == 0 and r.random() < 0.0003:
             self.burst = r.randint(8, 16)
+        if self.burst > 0:
+            self.lapse_ticks += 1
         heat_vehicle = self.degrade == "heat"
         if self.heat == 0 and r.random() < (0.002 if heat_vehicle else 0.00004):
             self.heat = r.randint(45, 70) if heat_vehicle else r.randint(200, 320)
         if r.random() < 0.00025 and self.speed > 0.7 * self.limit() and self.speed > 25:
             self.speed = max(3.0, self.speed - r.uniform(0.6, 0.9) * self.speed)    # harsh braking event
             brake_now = True
-        target = self.speeding_target() if self.burst > 0 else self.cruise_target()
+            self.hard_brakes += 1
+        target = 0.0 if self.hold else (self.speeding_target() if self.burst > 0 else self.cruise_target())
         self.burst = max(0, self.burst - 1)
         if not brake_now:
             delta = (target - self.speed) * 0.35 + r.uniform(-1.5, 1.5)
@@ -249,7 +268,7 @@ class RoadVehicle:
 
 class Fleet:
     def __init__(self, n: int, seed: int, net: RoadNetwork, events: Optional[EventSchedule] = None,
-                 event_share: float = 0.25, scale: float = 1.0):
+                 event_share: float = 0.25, scale: float = 1.0, trips: bool = False, demand: float = 9.0):
         rng = random.Random(seed)
         self.seed = seed
         self.net = net
@@ -259,12 +278,16 @@ class Fleet:
         self.vehicles = [RoadVehicle(i, random.Random(rng.random()), net) for i in range(n)]
         self._dispatched: Set[str] = set()
         self._t0: Optional[float] = None
+        self.agents: List[CabAgent] = []
+        if trips:
+            index = NodeIndex(net)
+            self.agents = [CabAgent(v, seed, demand, index, events) for v in self.vehicles]
 
     # -- events -------------------------------------------------------------------------------
     def _dispatch(self, ev: CityEvent) -> List[RoadVehicle]:
         base = [v for v in self.vehicles if v.idx not in NO_DISPATCH]
         k = int(round(self.event_share * len(base)))
-        eligible = [v for v in base if v.heading_to is None]            # a vehicle already on its way keeps its destination
+        eligible = [v for v in base if v.heading_to is None and v.cab_state == "idle"]   # a cab already on its way or on a trip keeps going
         if k <= 0:
             return []
         pick_rng = random.Random(self.seed ^ zlib.crc32(ev.event_id.encode()))
@@ -295,4 +318,7 @@ class Fleet:
     # -- tick ---------------------------------------------------------------------------------
     def tick(self, now: float, dt: float) -> List[dict]:
         self.apply_events(now)
-        return [telemetry_message(v, v.step(dt, self.scale), now) for v in self.vehicles]
+        trip_msgs: List[dict] = []
+        for a in self.agents:
+            trip_msgs += a.update(now, dt)
+        return [telemetry_message(v, v.step(dt, self.scale), now) for v in self.vehicles] + trip_msgs

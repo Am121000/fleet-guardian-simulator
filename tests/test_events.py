@@ -73,10 +73,12 @@ def test_dispatched_vehicles_reach_the_venue_then_roam(net):
     f.apply_events(later)
     chosen = [v for v in f.vehicles if v.heading_to == "evt-concert-palace"]
     assert chosen
-    best = 1e9
+    best, arrived = 1e9, False
     for t in range(1500):
         f.tick(later + t, 1.0)
         for v in chosen:
             best = min(best, meters_between(*v.last_ll, 13.0058, 77.5800))
+            if v.heading_to != "evt-concert-palace":
+                arrived = True                               # reached the venue (it may then be sent to a later event)
     assert best < 300
-    assert any(v.heading_to is None for v in chosen)         # at least one arrived and went back to roaming
+    assert arrived

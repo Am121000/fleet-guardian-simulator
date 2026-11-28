@@ -1,4 +1,4 @@
-"""Fleet Guardian data simulator: drives vehicles on Bengaluru roads and publishes telemetry + synthetic city events.
+"""Fleet Guardian data simulator: a cab fleet on Bengaluru roads. Publishes telemetry, ride-hailing trips and synthetic city events.
 
     OUTPUT=stdout python main.py --ticks 5        # print 5 ticks and exit
     OUTPUT=http BACKEND_URL=http://localhost:8080 python main.py
@@ -13,6 +13,7 @@ import sys
 import time
 from typing import Callable
 
+from sim.cab import NodeIndex, backfill_messages
 from sim.config import Config, ConfigError, load_config
 from sim.events import EventSchedule
 from sim.roads import load_roads
@@ -21,6 +22,8 @@ from sim.vehicles import Fleet
 
 log = logging.getLogger("sim")
 EVENT_REPUBLISH_S = 60.0
+BACKFILL_BATCH = 200                 # HTTP: one POST of up to this many; Kafka: still one message each
+BACKFILL_MAX_VEHICLES = 500          # history is only generated for the first cabs of a very large fleet
 
 
 async def run(cfg: Config, sink, max_ticks: int = 0, clock: Callable[[], float] = time.time,
@@ -30,10 +33,15 @@ async def run(cfg: Config, sink, max_ticks: int = 0, clock: Callable[[], float] 
         raise RuntimeError("road data sim/data/roads.json is missing")
     start = clock()
     events = EventSchedule(start) if cfg.events else None
-    fleet = Fleet(cfg.vehicles, cfg.seed, net, events, cfg.event_share, cfg.scale)
+    fleet = Fleet(cfg.vehicles, cfg.seed, net, events, cfg.event_share, cfg.scale, trips=cfg.trips, demand=cfg.demand)
     await sink.start()
-    log.info("simulating %d vehicles every %d ms -> %s%s", cfg.vehicles, cfg.interval_ms, sink.name,
-             " (+ synthetic city events)" if events else "")
+    if cfg.trips and cfg.backfill_days > 0:
+        history = backfill_messages(cfg.seed, min(cfg.vehicles, BACKFILL_MAX_VEHICLES), cfg.backfill_days, start, NodeIndex(net), cfg.demand)
+        for i in range(0, len(history), BACKFILL_BATCH):
+            await sink.send(history[i:i + BACKFILL_BATCH])
+        log.info("sent %d historical trips (%d days)", len(history), cfg.backfill_days)
+    log.info("simulating %d cabs every %d ms -> %s%s%s", cfg.vehicles, cfg.interval_ms, sink.name,
+             " (+ trips)" if cfg.trips else "", " (+ synthetic city events)" if events else "")
     last_events = -1e18
     ticks = 0
     try:
