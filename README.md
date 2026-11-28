@@ -20,7 +20,7 @@ simulator --OUTPUT=stdout-> terminal                                (debug)
 
 ```bash
 ./run.sh stdout --ticks 5     # print 5 ticks of messages and exit (good first check)
-./run.sh                      # send to the backend at http://localhost:8000 (override with BACKEND_URL)
+./run.sh                      # send to the backend at http://localhost:8080 (override with BACKEND_URL)
 ./run.sh test                 # run the tests
 ```
 
@@ -33,7 +33,7 @@ retries on every tick.
 | Variable | Default | Meaning |
 |---|---|---|
 | `OUTPUT` | `http` | `http`, `kafka` or `stdout` |
-| `BACKEND_URL` | `http://localhost:8000` | backend base URL; messages are POSTed to `/api/ingest` as one JSON array per tick |
+| `BACKEND_URL` | `http://localhost:8080` | backend base URL; messages are POSTed to `/api/ingest` as one JSON array per tick |
 | `INGEST_TOKEN` | empty | sent as `Authorization: Bearer <token>` (must match the backend's token) |
 | `SIM_VEHICLES` | `12` | 1 to 10000 |
 | `SIM_INTERVAL_MS` | `1000` | at least 200 |

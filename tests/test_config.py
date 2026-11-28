@@ -9,7 +9,7 @@ KAFKA = {"OUTPUT": "kafka", "KAFKA_BOOTSTRAP": "10.0.0.1:9093", "KAFKA_TOPIC": "
 def test_defaults():
     c = load_config({})
     assert (c.output, c.backend_url, c.vehicles, c.interval_ms, c.seed, c.scale, c.events) == \
-        ("http", "http://localhost:8000", 12, 1000, 7, 3.0, True)
+        ("http", "http://localhost:8080", 12, 1000, 7, 3.0, True)
     assert c.kafka["protocol"] == "SASL_PLAINTEXT" and c.kafka["mechanism"] == "SCRAM-SHA-512"
 
 
@@ -22,7 +22,7 @@ def test_defaults():
     ({"SIM_SCALE": "0"}, "SIM_SCALE"),
     ({"SIM_EVENT_SHARE": "2"}, "SIM_EVENT_SHARE"),
     ({"SIM_EVENTS": "maybe"}, "SIM_EVENTS"),
-    ({"BACKEND_URL": "localhost:8000"}, "BACKEND_URL"),
+    ({"BACKEND_URL": "localhost:8080"}, "BACKEND_URL"),
 ])
 def test_invalid_values_fail_with_a_clear_message(env, msg):
     with pytest.raises(ConfigError, match=msg):

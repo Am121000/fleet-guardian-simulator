@@ -1,7 +1,7 @@
 """Fleet Guardian data simulator: drives vehicles on Bengaluru roads and publishes telemetry + synthetic city events.
 
     OUTPUT=stdout python main.py --ticks 5        # print 5 ticks and exit
-    OUTPUT=http BACKEND_URL=http://localhost:8000 python main.py
+    OUTPUT=http BACKEND_URL=http://localhost:8080 python main.py
     OUTPUT=kafka KAFKA_BOOTSTRAP=... KAFKA_TOPIC=sales-ocean_... python main.py
 """
 from __future__ import annotations

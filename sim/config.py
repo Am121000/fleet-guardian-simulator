@@ -40,7 +40,7 @@ def _num(env: Mapping[str, str], key: str, default, cast):
 @dataclass
 class Config:
     output: str = "http"
-    backend_url: str = "http://localhost:8000"
+    backend_url: str = "http://localhost:8080"
     ingest_token: str = ""
     vehicles: int = 12
     interval_ms: int = 1000
@@ -82,7 +82,7 @@ def load_config(env: Mapping[str, str] = None) -> Config:
     share = _num(env, "SIM_EVENT_SHARE", 0.25, float)
     if not (0.0 <= share <= 1.0):
         raise ConfigError("SIM_EVENT_SHARE must be between 0 and 1, got %g" % share)
-    backend = (env.get("BACKEND_URL") or "http://localhost:8000").strip()
+    backend = (env.get("BACKEND_URL") or "http://localhost:8080").strip()
     if output == "http" and not backend.lower().startswith(("http://", "https://")):
         raise ConfigError("BACKEND_URL must start with http:// or https://, got %r" % backend)
     kafka = {

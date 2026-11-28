@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fleet Guardian data simulator launcher.
-#   ./run.sh            run (reads .env if present; default OUTPUT=http -> http://localhost:8000)
+#   ./run.sh            run (reads .env if present; default OUTPUT=http -> http://localhost:8080)
 #   ./run.sh stdout     print messages to the terminal (debug), e.g. ./run.sh stdout --ticks 5
 #   ./run.sh test       run the test suite
 set -euo pipefail
