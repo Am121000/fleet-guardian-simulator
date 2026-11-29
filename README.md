@@ -1,4 +1,40 @@
-# Fleet Guardian: data simulator
+# Fleet Guardian AI: data simulator and enricher
+
+## In plain words
+
+**Fleet Guardian AI is a live control room for a cab fleet.** A cab owner with 10 to 200 cars on Uber, Ola, Rapido or Namma Yatri sees
+every cab on a map, gets an early warning before an engine overheats or a tyre fails, sees which drivers need coaching, and learns
+which cars and which platform actually earn money, including which car to buy next.
+
+It is built for the **Configure 2026 Mobility Hackathon** on **Condense** (real-time Kafka platform). Telemetry flows through
+Condense, our own apps process it there, and a web dashboard shows the result.
+
+> **All data is simulated.** Fares, platform fees, car prices, ratings and city events are invented assumptions, not real
+> platform or vehicle data.
+
+![Architecture](docs/architecture.svg)
+
+**Live dashboard:** https://fleet-guardian-frontend.vercel.app/ (sign-in details are in the hackathon submission)
+
+### The three repositories
+
+| Repo | What it does | Runs on |
+|---|---|---|
+| **fleet-guardian-simulator** (this repo) | Generates the data: cab fleet on Bengaluru roads, trips, city events. Also the enrichment stage that reads Condense's Data Simulator | Condense (custom app) |
+| [fleet-guardian-backend](https://github.com/Am121000/fleet-guardian-backend) | Reads the stream, scores risk, forecasts, tracks trips and profit, serves the API | Condense (custom app) |
+| [fleet-guardian-frontend](https://github.com/Am121000/fleet-guardian-frontend) | The dashboard owners and drivers see | Vercel |
+
+### How the data moves
+1. Condense's native **Data Simulator** publishes fleet telemetry to a Kafka topic.
+2. Our **enricher** (in the simulator repo) reads it, adds fleet and location context, turns the truck packets into cab packets
+   (keeping car-relevant signals, dropping truck-only values) and publishes to a second topic. The same app also publishes our
+   simulated cab trips and city events.
+3. Our **backend** consumes that topic, scores risk, forecasts overheating and fuel, tracks trips and platform fees, and serves a
+   REST and WebSocket API through Condense's HTTPS ingress.
+4. The **dashboard** on Vercel calls that API and updates live.
+
+---
+## This repo: simulator and enricher
 
 One small Python 3.9 app that simulates **all** the data the Fleet Guardian backend consumes for a **cab fleet** in
 Bengaluru and sends it either to **Kafka** (on Condense) or over **HTTP** (local testing, no Kafka needed):
@@ -260,7 +296,8 @@ routes and are never dispatched.
 
 ## Deploy on Condense (notes)
 
-1. Push this repo; Condense clones, builds the `Dockerfile` (`python:3.9-slim`, `CMD python main.py`) and runs it.
+1. Deploy this repo as a custom app: Condense clones it and builds the `Dockerfile` (`python:3.9-slim`, `CMD python main.py`). Dependencies
+   are installed **offline from the vendored `wheels/` folder**, because Condense's build machine cannot reach the Python package index.
 2. Set `OUTPUT=kafka`, `KAFKA_BOOTSTRAP`, `KAFKA_TOPIC` (must start with your `sales-ocean_` prefix and already
    exist), `KAFKA_USERNAME`, `KAFKA_PASSWORD` as environment variables on the app. Do not bake them into the image.
 3. The backend consumes the same topic and tells the message types apart by `event_type`.
