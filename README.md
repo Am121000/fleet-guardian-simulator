@@ -42,6 +42,15 @@ device's own values, and messages that are not `fleet_telemetry` pass through un
 | `flags` | `low_fuel` (<15%), `low_tyre_pressure` (<28 psi), `engine_hot` (>105 C) |
 | `enriched`, `enriched_by`, `enriched_at` | provenance |
 
+**Truck-to-cab adaptation (`ENRICH_ADAPT_TO_CAB`, default `true`).** The Condense Data Simulator only emits heavy vehicles,
+but this platform is for cabs. The enricher keeps the signals a car also has (speed, heading, engine and coolant
+temperature, rpm, throttle, fuel/charge level, battery, ambient, ignition, timestamp) and **drops** truck-only values
+(model, tyre pressure, odometer, trip meter, burn rate) and the GPS fix, because the source scatters trucks across India.
+Each source asset becomes a cab (`TRUCK_001` becomes `VH-1101`, with a cab model from the catalog), and its position is
+dead-reckoned inside Bengaluru from the device's own speed and heading. The packet records this: `adapted_from`,
+`source_asset_id`, `position_source: "dead_reckoned"`, `dropped_fields`. Positions are therefore derived, not measured.
+Set it to `false` to keep trucks as `other_asset` instead.
+
 `SIM_MODE` is `simulate` (default, our cab fleet), `enrich` (only the stage above) or `both` (the two into one topic).
 The Condense Data Simulator's trucks are not cabs, so they are tagged `other_asset` rather than disguised as cabs.
 
@@ -214,6 +223,7 @@ retries on every tick.
 | `SIM_MODE` | `simulate` | `simulate`, `enrich` or `both` (see Enrichment stage) |
 | `SOURCE_TOPIC` | | topic to enrich (the Condense Data Simulator's topic); required for `enrich` and `both` |
 | `SOURCE_GROUP` | `<KAFKA_USERNAME>_fleet-guardian-enricher` | consumer group; Condense requires your account prefix. Use a new name to re-read from the start |
+| `ENRICH_ADAPT_TO_CAB` | `true` | adapt Condense truck packets to cabs (see above); `false` tags them `other_asset` |
 | `SOURCE_OFFSET_RESET` | `latest` | `earliest` or `latest`; applies only to a new consumer group |
 | `KAFKA_BOOTSTRAP` | | `host:port` from the Condense Monitoring page (required for `kafka`) |
 | `KAFKA_TOPIC` | | required for `kafka`; Condense only allows topics starting with your account prefix (e.g. `sales-ocean_`) |

@@ -110,3 +110,79 @@ def _f(v) -> Optional[float]:
         return None if v is None else float(v)
     except (TypeError, ValueError):
         return None
+
+
+# ------------------------------------------------------------------------------------------ truck -> cab adaptation
+from datetime import datetime  # noqa: E402
+
+from .cab import model_of  # noqa: E402
+
+BLR_BOX = (12.86, 13.07, 77.46, 77.74)           # lat_min, lat_max, lon_min, lon_max: the operating area
+ANCHORS = [(12.9767, 77.5713), (12.9352, 77.6245), (12.9719, 77.6412), (12.9698, 77.7500),
+           (12.8452, 77.6602), (13.0358, 77.5970), (12.9308, 77.5838), (13.0285, 77.5400)]
+# Signals a passenger car has too: kept. Everything else the heavy-vehicle packet carries is dropped.
+KEEP = ("schema_version", "event_type", "device_id", "timestamp", "speed_kmh", "heading_deg", "altitude_m", "engine_rpm",
+        "engine_temp_c", "coolant_temp_c", "throttle_position_pct", "fuel_level_pct", "ignition_on", "battery_voltage",
+        "ambient_temp_c")
+DROP_REASON = {"asset_type": "heavy vehicle", "make_model": "truck model", "fuel_consumption_lph": "truck-scale burn rate",
+               "odometer_km": "truck odometer", "trip_distance_km": "truck trip meter", "gps": "not on Bengaluru roads",
+               "tyre_pressure_front_psi": "truck tyre pressure", "tyre_pressure_rear_psi": "truck tyre pressure"}
+
+
+def _ts(value) -> Optional[float]:
+    try:
+        return datetime.strptime(str(value).replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
+    except ValueError:
+        try:
+            return datetime.strptime(str(value).replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except ValueError:
+            return None
+
+
+class CabAdapter:
+    """Turns a heavy-vehicle packet from the Condense Data Simulator into a cab packet for the Bengaluru platform.
+
+    Kept: the signals a car also has (speed, heading, engine and coolant temperature, rpm, throttle, fuel/charge level,
+    battery, ambient, ignition, timestamp). Dropped: truck-only values (model, tyre pressure, odometer, trip meter,
+    burn rate) and the GPS fix, because the source scatters trucks across India. The cab's position is instead
+    dead-reckoned inside Bengaluru from the device's own speed and heading, starting at a fixed anchor per asset.
+    Each source asset becomes a cab with a cab model from the catalog. All of it is marked in the packet
+    (`adapted_from`, `position_source`, `dropped_fields`) so nothing here passes as real vehicle data.
+    """
+
+    def __init__(self):
+        self.pos = {}                                   # asset -> (lat, lon, ts)
+
+    def __call__(self, msg: dict, now: Optional[float] = None) -> dict:
+        if not isinstance(msg, dict) or msg.get("event_type") not in (None, "fleet_telemetry") \
+                or msg.get("asset_type") != "heavy_vehicle" or not msg.get("asset_id"):
+            return enrich(msg, now)
+        src = str(msg["asset_id"])
+        m = re.search(r"(\d+)$", src)
+        n = int(m.group(1)) if m else (zlib.crc32(src.encode()) % 90) + 1
+        cab = model_of(n - 1)
+        ts = _ts(msg.get("timestamp"))
+        heading = _f(msg.get("heading_deg")) or 0.0
+        speed = _f(msg.get("speed_kmh")) or 0.0
+        lat, lon, last = self.pos.get(src, (*ANCHORS[(n - 1) % len(ANCHORS)], ts))
+        if ts is not None and last is not None and 0 < ts - last <= 5:
+            dist = speed / 3.6 * (ts - last)
+            r = math.radians(heading)
+            lat += math.cos(r) * dist / 111320.0
+            lon += math.sin(r) * dist / (111320.0 * math.cos(math.radians(lat)))
+            if not (BLR_BOX[0] <= lat <= BLR_BOX[1] and BLR_BOX[2] <= lon <= BLR_BOX[3]):     # turn around at the edge
+                lat = min(max(lat, BLR_BOX[0]), BLR_BOX[1])
+                lon = min(max(lon, BLR_BOX[2]), BLR_BOX[3])
+                heading = (heading + 180.0) % 360.0
+        self.pos[src] = (lat, lon, ts if ts is not None else last)
+        out = {k: msg[k] for k in KEEP if k in msg}
+        out.update({
+            "asset_id": "VH-%d" % (1100 + n), "asset_type": "passenger_car", "make_model": cab.name,
+            "fuel_type": cab.fuel_type, "body_type": cab.body, "heading_deg": round(heading, 2),
+            "gps": {"latitude": round(lat, 6), "longitude": round(lon, 6),
+                    "accuracy_m": (msg.get("gps") or {}).get("accuracy_m", 5)},
+            "cab_state": "offline" if msg.get("ignition_on") is False else "idle",
+            "adapted_from": "heavy_vehicle", "source_asset_id": src, "position_source": "dead_reckoned",
+            "dropped_fields": sorted(k for k in DROP_REASON if k in msg),
+        })
+        return enrich(out, now)

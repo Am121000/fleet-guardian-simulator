@@ -5,7 +5,7 @@ import pytest
 
 from main import run_mode
 from sim.config import ConfigError, load_config
-from sim.enrich import enrich, master_record
+from sim.enrich import BLR_BOX, CabAdapter, enrich, master_record
 from sim.source import KafkaSource, decode, enrich_loop
 
 TRUCK = {"schema_version": "1.0", "event_type": "fleet_telemetry", "asset_id": "TRUCK_001", "asset_type": "heavy_vehicle",
@@ -153,7 +153,7 @@ def test_run_mode_both_mixes_cabs_and_enriched_trucks():
     cap = Capture()
     asyncio.new_event_loop().run_until_complete(run_mode(cfg, cap, max_ticks=2, source=_source([json.dumps(TRUCK).encode()])))
     ids = {m.get("asset_id") for m in cap.sent}
-    assert "TRUCK_001" in ids and len(ids) == 3 and cap.started == 1 and cap.stopped == 1
+    assert "VH-1101" in ids and len(ids) == 3 and cap.started == 1 and cap.stopped == 1
 
 
 def test_config_validation_and_defaults():
@@ -167,3 +167,52 @@ def test_config_validation_and_defaults():
     with pytest.raises(ConfigError, match="SOURCE_OFFSET_RESET"):
         load_config({"OUTPUT": "stdout", "SOURCE_OFFSET_RESET": "middle"})
     assert "x" not in repr(cfg).replace("sales-ocean", "")                # password masked
+
+
+def _tick(i, **kw):
+    p = {**TRUCK, "timestamp": "2026-11-29T05:27:%02d.000Z" % i, "speed_kmh": 36.0, "heading_deg": 90.0,
+         "tyre_pressure_front_psi": 97.0, "tyre_pressure_rear_psi": 102.0, "odometer_km": 100758.0,
+         "fuel_consumption_lph": 5.5, **kw}
+    return p
+
+
+def test_adapter_makes_a_cab_and_drops_truck_values():
+    a = CabAdapter()
+    out = a(_tick(0))
+    assert out["asset_id"] == "VH-1101" and out["source_asset_id"] == "TRUCK_001"
+    assert out["asset_type"] == "passenger_car" and out["make_model"] == "Maruti Dzire" and out["fuel_type"] == "cng"
+    for k in ("tyre_pressure_front_psi", "tyre_pressure_rear_psi", "odometer_km", "trip_distance_km", "fuel_consumption_lph"):
+        assert k not in out
+    assert "tyre_pressure_front_psi" in out["dropped_fields"] and out["adapted_from"] == "heavy_vehicle"
+    assert out["speed_kmh"] == 36.0 and out["engine_temp_c"] == 94.2 and out["fleet_segment"] == "cab"
+    assert out["geo"]["in_service_area"] is True and out["position_source"] == "dead_reckoned"
+    assert BLR_BOX[0] <= out["gps"]["latitude"] <= BLR_BOX[1]                     # not the truck's Kerala position
+
+
+def test_adapter_moves_with_speed_and_heading_and_stays_in_bengaluru():
+    a = CabAdapter()
+    first = a(_tick(0))["gps"]
+    second = a(_tick(1))["gps"]                                                  # 36 km/h east for 1 s = 10 m
+    assert second["longitude"] > first["longitude"] and abs(second["latitude"] - first["latitude"]) < 1e-6
+    import math
+    d = (second["longitude"] - first["longitude"]) * 111320 * math.cos(math.radians(first["latitude"]))
+    assert 9 < d < 11
+    for i in range(2, 4000):                                                       # long drive east: must turn around at the edge
+        g = a(_tick(i % 60, timestamp="2026-11-29T%02d:%02d:%02d.000Z" % (6 + i // 3600, i // 60 % 60, i % 60)))["gps"]
+        assert BLR_BOX[2] <= g["longitude"] <= BLR_BOX[3]
+
+
+def test_adapter_gives_each_truck_its_own_cab_and_passes_cabs_through():
+    a = CabAdapter()
+    ids = {a({**_tick(0), "asset_id": "TRUCK_00%d" % i})["asset_id"] for i in range(1, 6)}
+    assert ids == {"VH-110%d" % i for i in range(1, 6)}
+    cab = {**TRUCK, "asset_id": "VH-1002", "asset_type": "passenger_car"}
+    assert "adapted_from" not in a(cab) and a(cab)["asset_id"] == "VH-1002"
+    assert a({"event_type": "cab_trip"}) == {"event_type": "cab_trip"}
+
+
+def test_adapter_off_keeps_trucks_as_other_assets():
+    cfg = load_config({**KAFKA, "OUTPUT": "stdout", "SIM_MODE": "enrich", "SOURCE_TOPIC": "t", "ENRICH_ADAPT_TO_CAB": "false"})
+    cap = Capture()
+    asyncio.new_event_loop().run_until_complete(run_mode(cfg, cap, source=_source([json.dumps(TRUCK).encode()])))
+    assert cap.sent[0]["asset_id"] == "TRUCK_001" and cap.sent[0]["fleet_segment"] == "other_asset"

@@ -54,6 +54,7 @@ class Config:
     backfill_days: int = 7
     kafka: Dict[str, str] = field(default_factory=dict)
     mode: str = "simulate"
+    adapt: bool = True
     source: Dict[str, str] = field(default_factory=dict)
 
     @property
@@ -120,7 +121,7 @@ def load_config(env: Mapping[str, str] = None) -> Config:
     cfg = Config(output=output, backend_url=backend, ingest_token=(env.get("INGEST_TOKEN") or "").strip(),
                  vehicles=vehicles, interval_ms=interval_ms, seed=_num(env, "SIM_SEED", 7, int), scale=scale,
                  events=_bool(env, "SIM_EVENTS", True), event_share=share, trips=_bool(env, "SIM_TRIPS", True),
-                 demand=demand, backfill_days=backfill, kafka=kafka, mode=mode, source=source)
+                 demand=demand, backfill_days=backfill, kafka=kafka, mode=mode, source=source, adapt=_bool(env, "ENRICH_ADAPT_TO_CAB", True))
     if output == "kafka":
         validate_kafka(kafka)
     if mode in ("enrich", "both"):

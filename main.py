@@ -16,7 +16,7 @@ from typing import Callable
 
 from sim.cab import NodeIndex, backfill_messages
 from sim.config import Config, ConfigError, load_config
-from sim.enrich import enrich
+from sim.enrich import CabAdapter, enrich
 from sim.events import EventSchedule
 from sim.roads import load_roads
 from sim.sinks import make_sink
@@ -75,7 +75,7 @@ async def run_mode(cfg: Config, sink, max_ticks: int = 0, source=None) -> None:
     await sink.start()
     log.info("enrich mode: %s -> enrich -> %s", cfg.source["topic"], sink.name)
     try:
-        jobs = [enrich_loop(source, sink, enrich)]
+        jobs = [enrich_loop(source, sink, CabAdapter() if cfg.adapt else enrich)]
         if cfg.mode == "both":
             jobs.append(run(cfg, sink, max_ticks, manage_sink=False))
         await asyncio.gather(*jobs)
