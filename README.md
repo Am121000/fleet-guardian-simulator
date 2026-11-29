@@ -22,6 +22,29 @@ simulator --OUTPUT=kafka-> Condense topic (key = asset_id/event_id) (deployed)
 simulator --OUTPUT=stdout-> terminal                                (debug)
 ```
 
+## Enrichment stage (`SIM_MODE=enrich`)
+
+The same app can sit between the **Condense Data Simulator** and the backend as a processing stage, for environments
+without Condense's native enrich utility:
+
+```
+Condense Data Simulator -> sales_ocean_test_fleet -> [this app, SIM_MODE=enrich] -> sales-ocean_fleet_events -> backend
+```
+
+It reads each device packet, adds fields, and republishes it (keyed by `asset_id`). It never removes or changes the
+device's own values, and messages that are not `fleet_telemetry` pass through unchanged.
+
+| Added field | Meaning |
+|---|---|
+| `registration`, `depot`, `driver`, `vehicle_class`, `fleet_segment` | fleet master data (synthetic, derived from the asset id). Trucks are `other_asset`, cabs are `cab` |
+| `geo` | `nearest_city`, `state`, `distance_to_city_km`, `distance_to_service_area_km`, `in_service_area` (within 60 km of Bengaluru) |
+| `speed_band` | `stopped`, `city` or `highway` |
+| `flags` | `low_fuel` (<15%), `low_tyre_pressure` (<28 psi), `engine_hot` (>105 C) |
+| `enriched`, `enriched_by`, `enriched_at` | provenance |
+
+`SIM_MODE` is `simulate` (default, our cab fleet), `enrich` (only the stage above) or `both` (the two into one topic).
+The Condense Data Simulator's trucks are not cabs, so they are tagged `other_asset` rather than disguised as cabs.
+
 ## The fleet
 
 Eight car models in three body types and four fuel types, cycled by vehicle index (`idx % 8`). The default fleet is 16 cabs
@@ -188,6 +211,10 @@ retries on every tick.
 | `SIM_BACKFILL_DAYS` | `7` | days of historical trips sent at start (0 to 60; 0 disables) |
 | `SIM_EVENTS` | `true` | publish city events and let them affect the fleet and the ride demand |
 | `SIM_EVENT_SHARE` | `0.25` | share of cabs routed to an active event's venue |
+| `SIM_MODE` | `simulate` | `simulate`, `enrich` or `both` (see Enrichment stage) |
+| `SOURCE_TOPIC` | | topic to enrich (the Condense Data Simulator's topic); required for `enrich` and `both` |
+| `SOURCE_GROUP` | `<KAFKA_USERNAME>_fleet-guardian-enricher` | consumer group; Condense requires your account prefix. Use a new name to re-read from the start |
+| `SOURCE_OFFSET_RESET` | `latest` | `earliest` or `latest`; applies only to a new consumer group |
 | `KAFKA_BOOTSTRAP` | | `host:port` from the Condense Monitoring page (required for `kafka`) |
 | `KAFKA_TOPIC` | | required for `kafka`; Condense only allows topics starting with your account prefix (e.g. `sales-ocean_`) |
 | `KAFKA_SECURITY_PROTOCOL` | `SASL_PLAINTEXT` | Condense broker shows SASL_PLAINTEXT |

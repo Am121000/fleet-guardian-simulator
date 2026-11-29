@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Mapping
 
 OUTPUTS = ("http", "kafka", "stdout")
+MODES = ("simulate", "enrich", "both")
 MAX_VEHICLES = 10000
 MIN_INTERVAL_MS = 200
 TOPIC_PREFIX = "sales-ocean_"          # Condense ACL for this account only allows topics with this prefix
@@ -52,6 +53,8 @@ class Config:
     demand: float = 9.0
     backfill_days: int = 7
     kafka: Dict[str, str] = field(default_factory=dict)
+    mode: str = "simulate"
+    source: Dict[str, str] = field(default_factory=dict)
 
     @property
     def interval_s(self) -> float:
@@ -62,10 +65,10 @@ class Config:
         if k.get("password"):
             k["password"] = "***"
         return ("Config(output=%r, backend_url=%r, ingest_token=%r, vehicles=%d, interval_ms=%d, seed=%d, scale=%g, "
-                "events=%r, event_share=%g, trips=%r, demand=%g, backfill_days=%d, kafka=%r)" % (self.output, self.backend_url,
+                "events=%r, event_share=%g, trips=%r, demand=%g, backfill_days=%d, kafka=%r, mode=%r, source=%r)" % (self.output, self.backend_url,
                                                          "***" if self.ingest_token else "", self.vehicles,
                                                          self.interval_ms, self.seed, self.scale, self.events,
-                                                         self.event_share, self.trips, self.demand, self.backfill_days, k))
+                                                         self.event_share, self.trips, self.demand, self.backfill_days, k, self.mode, self.source))
 
 
 def load_config(env: Mapping[str, str] = None) -> Config:
@@ -103,12 +106,27 @@ def load_config(env: Mapping[str, str] = None) -> Config:
         "password": env.get("KAFKA_PASSWORD") or "",
         "ca_file": (env.get("KAFKA_CA_FILE") or "").strip(),
     }
+    mode = (env.get("SIM_MODE") or "simulate").strip().lower()
+    if mode not in MODES:
+        raise ConfigError("SIM_MODE must be one of %s, got %r" % (", ".join(MODES), mode))
+    user = kafka["username"]
+    source = {
+        "topic": (env.get("SOURCE_TOPIC") or "").strip(),
+        "group": (env.get("SOURCE_GROUP") or "").strip() or ((user + "_") if user else "") + "fleet-guardian-enricher",
+        "offset_reset": (env.get("SOURCE_OFFSET_RESET") or "latest").strip().lower(),
+    }
+    if source["offset_reset"] not in ("earliest", "latest"):
+        raise ConfigError("SOURCE_OFFSET_RESET must be earliest or latest, got %r" % source["offset_reset"])
     cfg = Config(output=output, backend_url=backend, ingest_token=(env.get("INGEST_TOKEN") or "").strip(),
                  vehicles=vehicles, interval_ms=interval_ms, seed=_num(env, "SIM_SEED", 7, int), scale=scale,
                  events=_bool(env, "SIM_EVENTS", True), event_share=share, trips=_bool(env, "SIM_TRIPS", True),
-                 demand=demand, backfill_days=backfill, kafka=kafka)
+                 demand=demand, backfill_days=backfill, kafka=kafka, mode=mode, source=source)
     if output == "kafka":
         validate_kafka(kafka)
+    if mode in ("enrich", "both"):
+        if not source["topic"]:
+            raise ConfigError("SIM_MODE=%s needs SOURCE_TOPIC (the topic the Condense Data Simulator writes to)" % mode)
+        validate_kafka({**kafka, "topic": source["topic"]})
     return cfg
 
 
